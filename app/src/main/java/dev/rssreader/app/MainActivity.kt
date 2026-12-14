@@ -57,8 +57,16 @@ class MainActivity : ComponentActivity() {
                 var readingFeeds by remember {
                     mutableStateOf(preferences.getStringSet("reading_mode_feeds", emptySet()).orEmpty().toSet())
                 }
+                var customFeeds by remember {
+                    mutableStateOf(customFeedsFromJson(preferences.getString("custom_feeds", null)))
+                }
                 ReaderApp(
                     repository = repository,
+                    subscriptions = starterFeeds + customFeeds,
+                    onSubscribe = { subscription ->
+                        customFeeds = customFeeds + subscription
+                        preferences.edit().putString("custom_feeds", customFeeds.toSubscriptionJson()).apply()
+                    },
                     read = read,
                     setRead = { updated ->
                         read = updated
@@ -76,10 +84,14 @@ class MainActivity : ComponentActivity() {
 }
 
 private const val ALL = "All articles"
+private fun folderSource(folder: String) = "folder:$folder"
+private fun feedSource(id: String) = "feed:$id"
 
 @Composable
 private fun ReaderApp(
     repository: FeedRepository,
+    subscriptions: List<FeedSource>,
+    onSubscribe: (FeedSource) -> Unit,
     read: Set<String>,
     setRead: (Set<String>) -> Unit,
     readingFeeds: Set<String>,
@@ -93,6 +105,9 @@ private fun ReaderApp(
     var keepUnread by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     var confirmMarkAll by rememberSaveable { mutableStateOf(false) }
     var expandedCategories by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    var showAddFeed by rememberSaveable { mutableStateOf(false) }
+    var addingFeed by remember { mutableStateOf(false) }
+    var addFeedError by remember { mutableStateOf<String?>(null) }
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
@@ -103,25 +118,33 @@ private fun ReaderApp(
     LaunchedEffect(repository, refreshRequest) {
         refreshing = true
         if (refreshRequest == 0) {
-            articlesByFeed = feeds.associate { it.name to repository.cached(it) }
+            val cached = subscriptions.associate { it.id to repository.cached(it) }
+            articlesByFeed = cached + articlesByFeed
         }
         errors = emptySet()
-        feeds.map { subscription ->
+        subscriptions.map { subscription ->
             async {
                 try {
                     val updated = repository.refresh(subscription)
-                    articlesByFeed = articlesByFeed + (subscription.name to updated)
+                    articlesByFeed = articlesByFeed + (subscription.id to updated)
                 } catch (error: CancellationException) {
                     throw error
                 } catch (_: Exception) {
-                    errors = errors + subscription.name
+                    errors = errors + subscription.id
                 }
             }
         }.awaitAll()
         refreshing = false
     }
+    val categories = subscriptions.groupBy { it.category }
+    val subscriptionsById = subscriptions.associateBy { it.id }
     val articles = articlesByFeed.values.flatten().sortedByDescending { it.published }
-    val source = articles.filter { matchesSource(it, feed) }
+    val source = articles.filter { matchesSource(it.feedId, feed, subscriptionsById) }
+    val sourceName = when {
+        feed.startsWith("folder:") -> feed.substringAfter(':')
+        feed.startsWith("feed:") -> subscriptionsById[feed.substringAfter(':')]?.name ?: ALL
+        else -> ALL
+    }
     val visible = source.filter { !unreadOnly || it.id !in read }
     val pages = session.mapNotNull { id -> articles.firstOrNull { it.id == id } }
     val active = selected
@@ -155,7 +178,7 @@ private fun ReaderApp(
                                 if (drawer.targetValue == DrawerValue.Open) drawer.close() else drawer.open()
                             }
                         }, shape = RectangleShape) { Text("Feeds") }
-                        Text(feed, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, maxLines = 1)
+                        Text(sourceName, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, maxLines = 1)
                         TextButton(onClick = { refreshRequest++ }, enabled = !refreshing, shape = RectangleShape) {
                             Text("Refresh")
                         }
@@ -177,21 +200,26 @@ private fun ReaderApp(
                         ) {
                             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
                                 fun unreadCount(source: String) =
-                                    articles.count { matchesSource(it, source) && it.id !in read }
-            
+                                    articles.count { matchesSource(it.feedId, source, subscriptionsById) && it.id !in read }
+
+                                TextButton(onClick = {
+                                    addFeedError = null
+                                    showAddFeed = true
+                                }, shape = RectangleShape) { Text("Add feed") }
                                 FeedDrawerRow(
                                     name = ALL,
                                     unreadCount = unreadCount(ALL),
                                     selected = feed == ALL,
                                     onClick = { selectSource(ALL) },
                                 )
-                                feedCategories.forEach { (category, feeds) ->
+                                categories.forEach { (category, feeds) ->
                                     val expanded = category in expandedCategories
+                                    val folder = folderSource(category)
                                     FeedDrawerRow(
                                         name = category,
-                                        unreadCount = unreadCount(category),
-                                        selected = feed == category,
-                                        onClick = { selectSource(category) },
+                                        unreadCount = unreadCount(folder),
+                                        selected = feed == folder,
+                                        onClick = { selectSource(folder) },
                                         expanded = expanded,
                                         onToggle = {
                                             expandedCategories = ArrayList(
@@ -200,13 +228,14 @@ private fun ReaderApp(
                                         },
                                     )
                                     if (expanded) {
-                                        feeds.forEach { name ->
+                                        feeds.forEach { subscription ->
+                                            val item = feedSource(subscription.id)
                                             FeedDrawerRow(
-                                                name = name,
-                                                unreadCount = unreadCount(name),
-                                                selected = feed == name,
+                                                name = subscription.name,
+                                                unreadCount = unreadCount(item),
+                                                selected = feed == item,
                                                 nested = true,
-                                                onClick = { selectSource(name) },
+                                                onClick = { selectSource(item) },
                                             )
                                         }
                                     }
@@ -219,7 +248,8 @@ private fun ReaderApp(
                         if (wide || active == null) {
                             Column(Modifier.weight(if (wide) 0.42f else 1f).fillMaxHeight()) {
                                 if (refreshing) LinearProgressIndicator(Modifier.fillMaxWidth())
-                                val sourceErrors = errors.filter { feed == ALL || it == feed || it in feedCategories[feed].orEmpty() }
+                                val sourceErrors = errors.filter { matchesSource(it, feed, subscriptionsById) }
+                                    .mapNotNull { subscriptionsById[it]?.name }
                                 if (sourceErrors.isNotEmpty()) {
                                     Text(
                                         "Couldn’t refresh ${sourceErrors.joinToString()}",
@@ -297,6 +327,49 @@ private fun ReaderApp(
                 }
             }
         }
+    }
+    if (showAddFeed) {
+        val initialFolder = when {
+            feed.startsWith("folder:") -> feed.substringAfter(':')
+            feed.startsWith("feed:") -> subscriptionsById[feed.substringAfter(':')]?.category
+            else -> null
+        }
+        AddFeedDialog(
+            folders = categories.keys.toList(),
+            initialFolder = initialFolder,
+            adding = addingFeed,
+            error = addFeedError,
+            onDismiss = { showAddFeed = false },
+            onAdd = { input, folder ->
+                val url = normalizeFeedUrl(input)
+                when {
+                    url == null -> addFeedError = "Enter a valid RSS or Atom URL."
+                    subscriptions.any { normalizeFeedUrl(it.url) == url } ->
+                        addFeedError = "You’re already subscribed to this feed."
+                    else -> {
+                        addingFeed = true
+                        addFeedError = null
+                        scope.launch {
+                            try {
+                                val destination = categories.keys.firstOrNull { it.equals(folder, ignoreCase = true) } ?: folder
+                                val (subscription, articles) = repository.subscribe(url, destination)
+                                onSubscribe(subscription)
+                                articlesByFeed = articlesByFeed + (subscription.id to articles)
+                                expandedCategories = ArrayList((expandedCategories + destination).distinct())
+                                showAddFeed = false
+                                selectSource(feedSource(subscription.id))
+                            } catch (error: CancellationException) {
+                                throw error
+                            } catch (_: Exception) {
+                                addFeedError = "Couldn’t load an RSS or Atom feed at this URL."
+                            } finally {
+                                addingFeed = false
+                            }
+                        }
+                    }
+                }
+            },
+        )
     }
     if (confirmMarkAll) {
         AlertDialog(
@@ -443,10 +516,9 @@ private fun ArticleReader(
     }
 }
 
-private val feedCategories = feeds.groupBy({ it.category }, { it.name })
-
-private fun matchesSource(article: Article, source: String): Boolean =
-    source == ALL || article.feed == source || article.feed in feedCategories[source].orEmpty()
+private fun matchesSource(feedId: String, source: String, subscriptions: Map<String, FeedSource>): Boolean =
+    source == ALL || source == feedSource(feedId) ||
+        subscriptions[feedId]?.let { source == folderSource(it.category) } == true
 
 @Composable
 private fun ArticleBody(article: Article, content: String, modifier: Modifier = Modifier) {

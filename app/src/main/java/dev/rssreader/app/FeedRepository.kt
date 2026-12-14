@@ -17,15 +17,43 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.UUID
+import org.json.JSONArray
+import org.json.JSONObject
 
 internal data class FeedSource(val id: String, val name: String, val category: String, val url: String)
 
-internal val feeds = listOf(
+internal val starterFeeds = listOf(
     FeedSource("farid", "Farid Zakaria’s Blog", "Technology", "https://fzakaria.com/feed.xml"),
     FeedSource("sweclockers", "SweClockers", "Technology", "https://www.sweclockers.com/feeds/nyheter"),
     FeedSource("gog", "GOG.com News", "Gaming", "https://www.gog.com/en/frontpage/rss"),
     FeedSource("xkcd", "xkcd", "Comics", "https://xkcd.com/rss.xml"),
 )
+
+internal fun customFeedsFromJson(value: String?): List<FeedSource> =
+    runCatching {
+        val saved = JSONArray(value ?: "[]")
+        List(saved.length()) { index ->
+            val item = saved.getJSONObject(index)
+            FeedSource(item.getString("id"), item.getString("name"), item.getString("category"), item.getString("url"))
+        }
+    }.getOrDefault(emptyList())
+
+internal fun List<FeedSource>.toSubscriptionJson(): String = JSONArray().apply {
+    for (feed in this@toSubscriptionJson) {
+        put(JSONObject().put("id", feed.id).put("name", feed.name).put("category", feed.category).put("url", feed.url))
+    }
+}.toString()
+
+internal fun normalizeFeedUrl(input: String): String? {
+    val trimmed = input.trim().substringBefore('#')
+    val uri = runCatching { URI(trimmed).normalize() }.getOrNull() ?: return null
+    val scheme = uri.scheme?.lowercase(Locale.ROOT)
+    if (scheme !in setOf("http", "https") || uri.host == null || uri.userInfo != null) return null
+    val authority = uri.host.lowercase(Locale.ROOT) + if (uri.port > 0 && uri.port != 443) ":${uri.port}" else ""
+    val query = uri.rawQuery?.let { "?$it" }.orEmpty()
+    return "https://$authority${uri.rawPath.ifEmpty { "/" }}$query"
+}
 
 internal data class Article(
     val id: String,
@@ -49,12 +77,29 @@ private val rssDateFormats = listOf(
 
 internal class FeedRepository(private val directory: File) {
     suspend fun cached(feed: FeedSource): List<Article> = withContext(Dispatchers.IO) {
-        runCatching { parse(feed, cache(feed).readFully()) }.getOrDefault(emptyList())
+        runCatching { parse(feed, parseFeedXml(cache(feed).readFully(), feed.url)) }.getOrDefault(emptyList())
     }
 
     suspend fun refresh(feed: FeedSource): List<Article> = withContext(Dispatchers.IO) {
-        val connection = URI(feed.url).toURL().openConnection() as HttpURLConnection
-        val bytes = try {
+        val bytes = download(feed.url)
+        parse(feed, parseFeedXml(bytes, feed.url)).also { save(feed, bytes) }
+    }
+
+    suspend fun subscribe(url: String, folder: String): Pair<FeedSource, List<Article>> = withContext(Dispatchers.IO) {
+        val bytes = download(url)
+        val root = parseFeedXml(bytes, url)
+        val channel = root.child("channel") ?: root
+        val name = Jsoup.parseBodyFragment(channel.field("title").orEmpty()).text()
+            .ifBlank { URI(url).host }
+        val feed = FeedSource(UUID.randomUUID().toString(), name, folder, url)
+        val articles = parse(feed, root)
+        save(feed, bytes)
+        feed to articles
+    }
+
+    private fun download(url: String): ByteArray {
+        val connection = URI(url).toURL().openConnection() as HttpURLConnection
+        return try {
             connection.connectTimeout = 12_000
             connection.readTimeout = 15_000
             connection.setRequestProperty("User-Agent", "RSSReader/0.1 (Android RSS client)")
@@ -74,7 +119,9 @@ internal class FeedRepository(private val directory: File) {
         } finally {
             connection.disconnect()
         }
-        val articles = parse(feed, bytes)
+    }
+
+    private fun save(feed: FeedSource, bytes: ByteArray) {
         val file = cache(feed)
         val output = file.startWrite()
         try {
@@ -84,18 +131,25 @@ internal class FeedRepository(private val directory: File) {
             file.failWrite(output)
             throw error
         }
-        articles
     }
 
     private fun cache(feed: FeedSource) = AtomicFile(File(directory, "${feed.id}.xml"))
 
-    private fun parse(feed: FeedSource, bytes: ByteArray): List<Article> {
-        val document = bytes.inputStream().use { Jsoup.parse(it, null, feed.url, Parser.xmlParser()) }
+    private fun parseFeedXml(bytes: ByteArray, url: String): Element {
+        val document = bytes.inputStream().use { Jsoup.parse(it, null, url, Parser.xmlParser()) }
         val root = document.children().firstOrNull()
-        if (root?.tagName()?.substringAfter(':')?.lowercase() !in setOf("rss", "feed", "rdf")) {
+        if (root == null || root.tagName().substringAfter(':').lowercase() !in setOf("rss", "feed", "rdf")) {
             throw IOException("Response is not an RSS or Atom feed")
         }
-        return document.select("item, entry").mapNotNull { item ->
+        return root
+    }
+
+    private fun parse(feed: FeedSource, root: Element): List<Article> {
+        val items = when (root.tagName().substringAfter(':').lowercase()) {
+            "rss" -> root.child("channel")?.children().orEmpty()
+            else -> root.children()
+        }
+        return items.filter { it.tagName().substringAfter(':') in setOf("item", "entry") }.mapNotNull { item ->
             val title = Jsoup.parseBodyFragment(item.field("title").orEmpty()).text().ifBlank { "Untitled article" }
             val link = item.children().firstOrNull {
                 it.tagName().substringAfter(':') == "link" && it.attr("rel") in listOf("", "alternate")
