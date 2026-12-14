@@ -15,6 +15,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -57,15 +58,19 @@ class MainActivity : ComponentActivity() {
                 var readingFeeds by remember {
                     mutableStateOf(preferences.getStringSet("reading_mode_feeds", emptySet()).orEmpty().toSet())
                 }
-                var customFeeds by remember {
-                    mutableStateOf(customFeedsFromJson(preferences.getString("custom_feeds", null)))
+                var subscriptions by remember {
+                    val saved = preferences.getString("subscriptions", null)
+                    mutableStateOf(
+                        if (saved != null) customFeedsFromJson(saved)
+                        else starterFeeds + customFeedsFromJson(preferences.getString("custom_feeds", null)),
+                    )
                 }
                 ReaderApp(
                     repository = repository,
-                    subscriptions = starterFeeds + customFeeds,
-                    onSubscribe = { subscription ->
-                        customFeeds = customFeeds + subscription
-                        preferences.edit().putString("custom_feeds", customFeeds.toSubscriptionJson()).apply()
+                    subscriptions = subscriptions,
+                    onSubscriptionsChanged = { updated ->
+                        subscriptions = updated
+                        preferences.edit().putString("subscriptions", updated.toSubscriptionJson()).apply()
                     },
                     read = read,
                     setRead = { updated ->
@@ -91,7 +96,7 @@ private fun feedSource(id: String) = "feed:$id"
 private fun ReaderApp(
     repository: FeedRepository,
     subscriptions: List<FeedSource>,
-    onSubscribe: (FeedSource) -> Unit,
+    onSubscriptionsChanged: (List<FeedSource>) -> Unit,
     read: Set<String>,
     setRead: (Set<String>) -> Unit,
     readingFeeds: Set<String>,
@@ -108,6 +113,7 @@ private fun ReaderApp(
     var showAddFeed by rememberSaveable { mutableStateOf(false) }
     var addingFeed by remember { mutableStateOf(false) }
     var addFeedError by remember { mutableStateOf<String?>(null) }
+    var managingFeedId by rememberSaveable { mutableStateOf<String?>(null) }
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
@@ -138,7 +144,7 @@ private fun ReaderApp(
     }
     val categories = subscriptions.groupBy { it.category }
     val subscriptionsById = subscriptions.associateBy { it.id }
-    val articles = articlesByFeed.values.flatten().sortedByDescending { it.published }
+    val articles = articlesByFeed.filterKeys { it in subscriptionsById }.values.flatten().sortedByDescending { it.published }
     val source = articles.filter { matchesSource(it.feedId, feed, subscriptionsById) }
     val sourceName = when {
         feed.startsWith("folder:") -> feed.substringAfter(':')
@@ -236,6 +242,7 @@ private fun ReaderApp(
                                                 selected = feed == item,
                                                 nested = true,
                                                 onClick = { selectSource(item) },
+                                                onLongClick = { managingFeedId = subscription.id },
                                             )
                                         }
                                     }
@@ -353,7 +360,7 @@ private fun ReaderApp(
                             try {
                                 val destination = categories.keys.firstOrNull { it.equals(folder, ignoreCase = true) } ?: folder
                                 val (subscription, articles) = repository.subscribe(url, destination)
-                                onSubscribe(subscription)
+                                onSubscriptionsChanged(subscriptions + subscription)
                                 articlesByFeed = articlesByFeed + (subscription.id to articles)
                                 expandedCategories = ArrayList((expandedCategories + destination).distinct())
                                 showAddFeed = false
@@ -368,6 +375,33 @@ private fun ReaderApp(
                         }
                     }
                 }
+            },
+        )
+    }
+    managingFeedId?.let(subscriptionsById::get)?.let { subscription ->
+        FeedManagementDialog(
+            subscription = subscription,
+            folders = categories.keys.toList(),
+            onDismiss = { managingFeedId = null },
+            onMove = { destination ->
+                val folder = categories.keys.firstOrNull { it.equals(destination, ignoreCase = true) } ?: destination
+                onSubscriptionsChanged(subscriptions.map {
+                    if (it.id == subscription.id) it.copy(category = folder) else it
+                })
+                expandedCategories = ArrayList((expandedCategories + folder).distinct())
+                if (feed == folderSource(subscription.category) && categories[subscription.category]?.size == 1) {
+                    selectSource(folderSource(folder))
+                }
+                managingFeedId = null
+            },
+            onUnsubscribe = {
+                onSubscriptionsChanged(subscriptions.filterNot { it.id == subscription.id })
+                articlesByFeed = articlesByFeed - subscription.id
+                errors = errors - subscription.id
+                if (feed == feedSource(subscription.id) ||
+                    (feed == folderSource(subscription.category) && categories[subscription.category]?.size == 1)
+                ) selectSource(ALL)
+                managingFeedId = null
             },
         )
     }
@@ -394,6 +428,7 @@ private fun FeedDrawerRow(
     unreadCount: Int,
     selected: Boolean,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
     nested: Boolean = false,
     expanded: Boolean? = null,
     onToggle: (() -> Unit)? = null,
@@ -408,7 +443,12 @@ private fun FeedDrawerRow(
     Row(Modifier.fillMaxWidth().background(background), verticalAlignment = Alignment.CenterVertically) {
         Row(
             Modifier.weight(1f).heightIn(min = 48.dp)
-                .clickable(onClick = onClick, role = Role.Button)
+                .combinedClickable(
+                    onClick = onClick,
+                    role = Role.Button,
+                    onLongClick = onLongClick,
+                    onLongClickLabel = if (onLongClick != null) "Manage $name" else null,
+                )
                 .padding(start = if (nested) 28.dp else 16.dp, end = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -538,6 +578,10 @@ private fun ArticleBody(article: Article, content: String, modifier: Modifier = 
     val html = remember(article, content) {
         val byline = listOfNotNull(article.feed, article.date.ifBlank { null }, article.author)
             .joinToString(" · ")
+        val discussion = article.discussionUrl?.let { url ->
+            val escaped = Entities.escape(url).replace("\"", "&quot;")
+            """<p class="byline"><a href="$escaped">Discussion</a></p>"""
+        }.orEmpty()
         """
         <!doctype html><html lang="en"><head>
         <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -552,6 +596,7 @@ private fun ArticleBody(article: Article, content: String, modifier: Modifier = 
         </style></head><body>
         <div class="byline">${Entities.escape(byline)}</div>
         <h1>${Entities.escape(article.title)}</h1>
+        $discussion
         ${content.ifBlank { "<p>This feed did not include article text.</p>" }}
         </body></html>
         """.trimIndent()

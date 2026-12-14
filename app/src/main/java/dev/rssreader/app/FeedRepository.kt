@@ -65,6 +65,7 @@ internal data class Article(
     val html: String,
     val url: String?,
     val author: String?,
+    val discussionUrl: String?,
 ) {
     val date: String get() = published?.let { dateFormat.format(it.atZone(ZoneId.systemDefault())) }.orEmpty()
 }
@@ -155,6 +156,12 @@ internal class FeedRepository(private val directory: File) {
                 it.tagName().substringAfter(':') == "link" && it.attr("rel") in listOf("", "alternate")
             }
             val url = link?.let { safeWebUrl(it.attr("href").ifBlank { it.wholeText() }, feed.url) }
+            val replies = item.children().firstOrNull {
+                it.tagName().substringAfter(':') == "link" && it.attr("rel") == "replies" &&
+                    it.attr("type").substringBefore(';').trim() in setOf("", "text/html", "application/xhtml+xml")
+            }
+            val discussionUrl = (item.field("comments") ?: replies?.attr("href"))
+                ?.takeIf(String::isNotBlank)?.let { safeWebUrl(it, feed.url) }?.takeUnless { it == url }
             val guid = item.field("guid", "id") ?: url ?: item.field("title") ?: return@mapNotNull null
             val description = item.markup("description", "summary")
             val body = item.markup("content:encoded", "content") ?: description.orEmpty()
@@ -162,7 +169,7 @@ internal class FeedRepository(private val directory: File) {
             val snippet = Jsoup.parseBodyFragment(description ?: html).text().take(350)
             val published = item.field("pubDate", "published", "date", "updated")?.let(::parseDate)
             val author = item.child("author")?.field("name") ?: item.field("creator", "author")
-            Article("${feed.id}:$guid", feed.id, feed.name, published, title, snippet, html, url, author)
+            Article("${feed.id}:$guid", feed.id, feed.name, published, title, snippet, html, url, author, discussionUrl)
         }.distinctBy { it.id }
     }
 }
