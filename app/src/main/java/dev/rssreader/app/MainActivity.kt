@@ -1,0 +1,446 @@
+package dev.rssreader.app
+
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.launch
+import org.jsoup.nodes.Entities
+import java.io.File
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        val preferences = getSharedPreferences("reading", MODE_PRIVATE)
+        val repository = FeedRepository(File(filesDir, "feeds"))
+        setContent {
+            MaterialTheme(colorScheme = lightColorScheme(primary = Color(0xFF315E56))) {
+                var read by remember {
+                    mutableStateOf(preferences.getStringSet("read", emptySet()).orEmpty().toSet())
+                }
+                ReaderApp(repository, read) { updated ->
+                    read = updated
+                    preferences.edit().putStringSet("read", updated).apply()
+                }
+            }
+        }
+    }
+}
+
+private const val ALL = "All articles"
+
+@Composable
+private fun ReaderApp(repository: FeedRepository, read: Set<String>, setRead: (Set<String>) -> Unit) {
+    var feed by rememberSaveable { mutableStateOf(ALL) }
+    var unreadOnly by rememberSaveable { mutableStateOf(true) }
+    var session by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    var sessionNumber by rememberSaveable { mutableIntStateOf(0) }
+    var selected by rememberSaveable { mutableStateOf<String?>(null) }
+    var keepUnread by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    var confirmMarkAll by rememberSaveable { mutableStateOf(false) }
+    var expandedCategories by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    val drawer = rememberDrawerState(DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
+    var articlesByFeed by remember { mutableStateOf<Map<String, List<Article>>>(emptyMap()) }
+    var errors by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var refreshRequest by remember { mutableIntStateOf(0) }
+    var refreshing by remember { mutableStateOf(true) }
+    LaunchedEffect(repository, refreshRequest) {
+        refreshing = true
+        if (refreshRequest == 0) {
+            articlesByFeed = feeds.associate { it.name to repository.cached(it) }
+        }
+        errors = emptySet()
+        feeds.map { subscription ->
+            async {
+                try {
+                    val updated = repository.refresh(subscription)
+                    articlesByFeed = articlesByFeed + (subscription.name to updated)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    errors = errors + subscription.name
+                }
+            }
+        }.awaitAll()
+        refreshing = false
+    }
+    val articles = articlesByFeed.values.flatten().sortedByDescending { it.published }
+    val source = articles.filter { matchesSource(it, feed) }
+    val visible = source.filter { !unreadOnly || it.id !in read }
+    val pages = session.mapNotNull { id -> articles.firstOrNull { it.id == id } }
+    val active = selected
+
+    fun open(article: Article) {
+        session = ArrayList(visible.map { it.id })
+        sessionNumber++
+        keepUnread = arrayListOf()
+        selected = article.id
+        setRead(read + article.id)
+    }
+
+    fun selectSource(name: String) {
+        if (feed != name) {
+            feed = name
+            selected = null
+            scope.launch { listState.scrollToItem(0) }
+        }
+        scope.launch { drawer.close() }
+    }
+
+    BackHandler(active != null && !drawer.isOpen) { selected = null }
+    Surface(Modifier.fillMaxSize()) {
+        BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()) {
+            val wide = maxWidth >= 720.dp
+            Column(Modifier.fillMaxSize()) {
+                if (wide || active == null) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = {
+                            scope.launch {
+                                if (drawer.targetValue == DrawerValue.Open) drawer.close() else drawer.open()
+                            }
+                        }, shape = RectangleShape) { Text("Feeds") }
+                        Text(feed, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, maxLines = 1)
+                        TextButton(onClick = { refreshRequest++ }, enabled = !refreshing, shape = RectangleShape) {
+                            Text("Refresh")
+                        }
+                        TextButton(onClick = { unreadOnly = !unreadOnly }, shape = RectangleShape) {
+                            Text(if (unreadOnly) "Unread" else "All")
+                        }
+                    }
+                    HorizontalDivider()
+                }
+                ModalNavigationDrawer(
+                    modifier = Modifier.weight(1f),
+                    drawerState = drawer,
+                    gesturesEnabled = active == null || drawer.isOpen,
+                    drawerContent = {
+                        ModalDrawerSheet(
+                            drawerState = drawer,
+                            drawerShape = RectangleShape,
+                            windowInsets = WindowInsets(0, 0, 0, 0),
+                        ) {
+                            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                                fun unreadCount(source: String) =
+                                    articles.count { matchesSource(it, source) && it.id !in read }
+            
+                                FeedDrawerRow(
+                                    name = ALL,
+                                    unreadCount = unreadCount(ALL),
+                                    selected = feed == ALL,
+                                    onClick = { selectSource(ALL) },
+                                )
+                                feedCategories.forEach { (category, feeds) ->
+                                    val expanded = category in expandedCategories
+                                    FeedDrawerRow(
+                                        name = category,
+                                        unreadCount = unreadCount(category),
+                                        selected = feed == category,
+                                        onClick = { selectSource(category) },
+                                        expanded = expanded,
+                                        onToggle = {
+                                            expandedCategories = ArrayList(
+                                                if (expanded) expandedCategories - category else expandedCategories + category,
+                                            )
+                                        },
+                                    )
+                                    if (expanded) {
+                                        feeds.forEach { name ->
+                                            FeedDrawerRow(
+                                                name = name,
+                                                unreadCount = unreadCount(name),
+                                                selected = feed == name,
+                                                nested = true,
+                                                onClick = { selectSource(name) },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                ) {
+                    Row(Modifier.fillMaxSize()) {
+                        if (wide || active == null) {
+                            Column(Modifier.weight(if (wide) 0.42f else 1f).fillMaxHeight()) {
+                                if (refreshing) LinearProgressIndicator(Modifier.fillMaxWidth())
+                                val sourceErrors = errors.filter { feed == ALL || it == feed || it in feedCategories[feed].orEmpty() }
+                                if (sourceErrors.isNotEmpty()) {
+                                    Text(
+                                        "Couldn’t refresh ${sourceErrors.joinToString()}",
+                                        Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                        color = MaterialTheme.colorScheme.error,
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
+                                if (visible.isEmpty() && !refreshing && sourceErrors.isEmpty()) {
+                                    Text(if (unreadOnly) "No unread articles" else "No articles", Modifier.padding(20.dp))
+                                }
+                                LazyColumn(Modifier.weight(1f), state = listState) {
+                                    items(visible, key = { it.id }) { article ->
+                                        Row(
+                                            Modifier.fillMaxWidth().clickable { open(article) }.padding(start = 12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
+                                                Text(
+                                                    "${article.feed}  ·  ${article.date}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                )
+                                                Text(
+                                                    article.title,
+                                                    style = MaterialTheme.typography.bodyLarge,
+                                                    fontWeight = if (article.id in read) FontWeight.Normal else FontWeight.Bold,
+                                                )
+                                                if (article.snippet.isNotBlank()) {
+                                                Text(article.snippet, style = MaterialTheme.typography.bodySmall, maxLines = 2)
+                                            }
+                                            }
+                                            TextButton(onClick = {
+                                                setRead(if (article.id in read) read - article.id else read + article.id)
+                                            }) { Text(if (article.id in read) "Unread" else "Read") }
+                                        }
+                                        HorizontalDivider()
+                                    }
+                                }
+                                TextButton(
+                                    enabled = source.any { it.id !in read },
+                                    onClick = {
+                                        if (feed == ALL) confirmMarkAll = true
+                                        else setRead(read + source.map { it.id })
+                                    },
+                                ) { Text("Mark all read") }
+                            }
+                        }
+                        if (wide) VerticalDivider()
+                        if (active != null && pages.isNotEmpty()) {
+                            key(sessionNumber) {
+                                ArticleReader(
+                                    pages = pages,
+                                    initialId = active,
+                                    modifier = Modifier.weight(if (wide) 0.58f else 1f),
+                                    onClose = { selected = null },
+                                    onPage = { id ->
+                                        selected = id
+                                        if (id !in keepUnread && id !in read) setRead(read + id)
+                                    },
+                                    onKeepUnread = { id ->
+                                        keepUnread = ArrayList(keepUnread + id)
+                                        setRead(read - id)
+                                    },
+                                    keepUnread = keepUnread,
+                                )
+                            }
+                        } else if (wide) {
+                            Box(Modifier.weight(0.58f).fillMaxHeight(), contentAlignment = Alignment.Center) {
+                                Text("Select an article")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (confirmMarkAll) {
+        AlertDialog(
+            onDismissRequest = { confirmMarkAll = false },
+            title = { Text("Mark all articles read?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    setRead(read + articles.map { it.id })
+                    confirmMarkAll = false
+                }) { Text("Mark all read") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmMarkAll = false }) { Text("Cancel") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun FeedDrawerRow(
+    name: String,
+    unreadCount: Int,
+    selected: Boolean,
+    onClick: () -> Unit,
+    nested: Boolean = false,
+    expanded: Boolean? = null,
+    onToggle: (() -> Unit)? = null,
+) {
+    val colors = MaterialTheme.colorScheme
+    val background = when {
+        selected && nested -> colors.primary.copy(alpha = 0.22f)
+        selected -> colors.primary.copy(alpha = 0.14f)
+        nested -> colors.onSurface.copy(alpha = 0.07f)
+        else -> Color.Transparent
+    }
+    Row(Modifier.fillMaxWidth().background(background), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.weight(1f).heightIn(min = 48.dp)
+                .clickable(onClick = onClick, role = Role.Button)
+                .padding(start = if (nested) 28.dp else 16.dp, end = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(name, Modifier.weight(1f), fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
+            Text(unreadCount.toString(), style = MaterialTheme.typography.labelMedium)
+        }
+        if (onToggle != null && expanded != null) {
+            val action = if (expanded) "Collapse" else "Expand"
+            Box(
+                Modifier.size(48.dp).clickable(onClickLabel = "$action $name", role = Role.Button, onClick = onToggle),
+                contentAlignment = Alignment.Center,
+            ) { Text(if (expanded) "▾" else "▸") }
+        }
+    }
+    HorizontalDivider()
+}
+
+@Composable
+private fun ArticleReader(
+    pages: List<Article>,
+    initialId: String,
+    modifier: Modifier,
+    onClose: () -> Unit,
+    onPage: (String) -> Unit,
+    onKeepUnread: (String) -> Unit,
+    keepUnread: List<String>,
+) {
+    val pager = rememberPagerState(initialPage = pages.indexOfFirst { it.id == initialId }.coerceAtLeast(0)) {
+        pages.size
+    }
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val article = pages[pager.settledPage]
+    val pageChanged by rememberUpdatedState(onPage)
+    LaunchedEffect(article.id) { pageChanged(article.id) }
+
+    Column(modifier.fillMaxHeight()) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onClose) { Text("Back to list") }
+            article.url?.let { url ->
+                TextButton(onClick = { openBrowser(context, url) }) { Text("Open original") }
+            }
+            Text(
+                "${pager.settledPage + 1} of ${pages.size}",
+                Modifier.weight(1f).padding(end = 16.dp),
+                textAlign = androidx.compose.ui.text.style.TextAlign.End,
+            )
+        }
+        HorizontalDivider()
+        HorizontalPager(state = pager, modifier = Modifier.weight(1f), key = { pages[it].id }) { page ->
+            ArticleBody(pages[page], Modifier.fillMaxSize())
+        }
+        HorizontalDivider()
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+            TextButton(
+                enabled = pager.currentPage > 0,
+                onClick = { scope.launch { pager.animateScrollToPage((pager.currentPage - 1).coerceAtLeast(0)) } },
+            ) { Text("Previous") }
+            TextButton(
+                enabled = article.id !in keepUnread,
+                onClick = { onKeepUnread(article.id) },
+            ) { Text(if (article.id in keepUnread) "Kept unread" else "Keep unread") }
+            TextButton(
+                enabled = pager.currentPage < pages.lastIndex,
+                onClick = { scope.launch { pager.animateScrollToPage((pager.currentPage + 1).coerceAtMost(pages.lastIndex)) } },
+            ) { Text("Next") }
+        }
+    }
+}
+
+private val feedCategories = feeds.groupBy({ it.category }, { it.name })
+
+private fun matchesSource(article: Article, source: String): Boolean =
+    source == ALL || article.feed == source || article.feed in feedCategories[source].orEmpty()
+
+@Composable
+private fun ArticleBody(article: Article, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val html = remember(article) {
+        val byline = listOfNotNull(article.feed, article.date.ifBlank { null }, article.author)
+            .joinToString(" · ")
+        """
+        <!doctype html><html lang="en"><head>
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https:; style-src 'unsafe-inline'">
+        <style>
+          body { color: #242927; background: #fff; margin: 20px; font: 1.05rem/1.6 sans-serif; overflow-wrap: anywhere; }
+          h1 { font-size: 1.65rem; line-height: 1.2; margin: .4em 0 .65em; }
+          .byline { color: #48534f; font-size: .85rem; }
+          img { max-width: 100%; height: auto; }
+          pre, table { display: block; overflow-x: auto; }
+          a { color: #315e56; }
+        </style></head><body>
+        <div class="byline">${Entities.escape(byline)}</div>
+        <h1>${Entities.escape(article.title)}</h1>
+        ${article.html.ifBlank { "<p>This feed did not include article text.</p>" }}
+        </body></html>
+        """.trimIndent()
+    }
+
+    AndroidView(
+        modifier = modifier,
+        factory = {
+            WebView(it).apply {
+                settings.allowFileAccess = false
+                settings.allowContentAccess = false
+                settings.javaScriptEnabled = false
+                webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                        if (request.isForMainFrame && request.hasGesture()) openBrowser(context, request.url.toString())
+                        return true
+                    }
+                }
+                loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
+            }
+        },
+        onRelease = { it.destroy() },
+    )
+}
+
+private fun openBrowser(context: Context, url: String) {
+    val uri = Uri.parse(url)
+    if (uri.scheme !in listOf("https", "http")) return
+    try {
+        context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+    } catch (_: ActivityNotFoundException) {
+        Toast.makeText(context, "No browser available", Toast.LENGTH_SHORT).show()
+    }
+}
