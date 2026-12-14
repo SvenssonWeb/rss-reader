@@ -78,7 +78,7 @@ internal fun AddFeedDialog(
 }
 
 @Composable
-private fun FolderOption(label: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
+internal fun FolderOption(label: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().heightIn(min = 40.dp)
             .selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = onClick),
