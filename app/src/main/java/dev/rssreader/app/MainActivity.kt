@@ -54,10 +54,22 @@ class MainActivity : ComponentActivity() {
                 var read by remember {
                     mutableStateOf(preferences.getStringSet("read", emptySet()).orEmpty().toSet())
                 }
-                ReaderApp(repository, read) { updated ->
-                    read = updated
-                    preferences.edit().putStringSet("read", updated).apply()
+                var readingFeeds by remember {
+                    mutableStateOf(preferences.getStringSet("reading_mode_feeds", emptySet()).orEmpty().toSet())
                 }
+                ReaderApp(
+                    repository = repository,
+                    read = read,
+                    setRead = { updated ->
+                        read = updated
+                        preferences.edit().putStringSet("read", updated).apply()
+                    },
+                    readingFeeds = readingFeeds,
+                    setReadingMode = { feedId, enabled ->
+                        readingFeeds = if (enabled) readingFeeds + feedId else readingFeeds - feedId
+                        preferences.edit().putStringSet("reading_mode_feeds", readingFeeds).apply()
+                    },
+                )
             }
         }
     }
@@ -66,7 +78,13 @@ class MainActivity : ComponentActivity() {
 private const val ALL = "All articles"
 
 @Composable
-private fun ReaderApp(repository: FeedRepository, read: Set<String>, setRead: (Set<String>) -> Unit) {
+private fun ReaderApp(
+    repository: FeedRepository,
+    read: Set<String>,
+    setRead: (Set<String>) -> Unit,
+    readingFeeds: Set<String>,
+    setReadingMode: (String, Boolean) -> Unit,
+) {
     var feed by rememberSaveable { mutableStateOf(ALL) }
     var unreadOnly by rememberSaveable { mutableStateOf(true) }
     var session by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
@@ -253,6 +271,8 @@ private fun ReaderApp(repository: FeedRepository, read: Set<String>, setRead: (S
                         if (active != null && pages.isNotEmpty()) {
                             key(sessionNumber) {
                                 ArticleReader(
+                                    readingFeeds = readingFeeds,
+                                    setReadingMode = setReadingMode,
                                     pages = pages,
                                     initialId = active,
                                     modifier = Modifier.weight(if (wide) 0.58f else 1f),
@@ -335,6 +355,8 @@ private fun FeedDrawerRow(
 
 @Composable
 private fun ArticleReader(
+    readingFeeds: Set<String>,
+    setReadingMode: (String, Boolean) -> Unit,
     pages: List<Article>,
     initialId: String,
     modifier: Modifier,
@@ -350,17 +372,16 @@ private fun ArticleReader(
     val context = LocalContext.current
     val article = pages[pager.settledPage]
     val pageChanged by rememberUpdatedState(onPage)
-    var readingId by rememberSaveable { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
     var extractionError by remember { mutableStateOf(false) }
     val extracted = remember { mutableStateMapOf<String, String>() }
-    val reading = readingId == article.id
+    val reading = article.url != null && article.feedId in readingFeeds
     LaunchedEffect(article.id) { pageChanged(article.id) }
     LaunchedEffect(article.id, reading) {
         loading = false
         extractionError = false
         val url = article.url
-        if (reading && url != null && article.id !in extracted) {
+        if (url != null && article.feedId in readingFeeds && article.id !in extracted) {
             loading = true
             try {
                 extracted[article.id] = loadReadingMode(url)
@@ -378,7 +399,7 @@ private fun ArticleReader(
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = onClose) { Text("Back") }
             article.url?.let { url ->
-                TextButton(onClick = { readingId = if (reading) null else article.id }) {
+                TextButton(onClick = { setReadingMode(article.feedId, !reading) }) {
                     Text(if (reading) "Feed view" else "Reading mode")
                 }
                 TextButton(onClick = { openBrowser(context, url) }) { Text("Original") }
@@ -401,7 +422,7 @@ private fun ArticleReader(
         }
         HorizontalPager(state = pager, modifier = Modifier.weight(1f), key = { pages[it].id }) { page ->
             val item = pages[page]
-            val content = if (item.id == readingId) extracted[item.id] ?: item.html else item.html
+            val content = if (item.feedId in readingFeeds) extracted[item.id] ?: item.html else item.html
             ArticleBody(item, content, Modifier.fillMaxSize())
         }
         HorizontalDivider()

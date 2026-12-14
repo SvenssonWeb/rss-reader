@@ -29,6 +29,7 @@ internal val feeds = listOf(
 
 internal data class Article(
     val id: String,
+    val feedId: String,
     val feed: String,
     val published: Instant?,
     val title: String,
@@ -107,7 +108,7 @@ internal class FeedRepository(private val directory: File) {
             val snippet = Jsoup.parseBodyFragment(description ?: html).text().take(350)
             val published = item.field("pubDate", "published", "date", "updated")?.let(::parseDate)
             val author = item.child("author")?.field("name") ?: item.field("creator", "author")
-            Article("${feed.id}:$guid", feed.name, published, title, snippet, html, url, author)
+            Article("${feed.id}:$guid", feed.id, feed.name, published, title, snippet, html, url, author)
         }.distinctBy { it.id }
     }
 }
