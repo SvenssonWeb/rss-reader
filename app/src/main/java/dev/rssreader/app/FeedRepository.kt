@@ -103,7 +103,7 @@ internal class FeedRepository(private val directory: File) {
             val guid = item.field("guid", "id") ?: url ?: item.field("title") ?: return@mapNotNull null
             val description = item.markup("description", "summary")
             val body = item.markup("content:encoded", "content") ?: description.orEmpty()
-            val html = Jsoup.clean(body, url ?: feed.url, articleTags)
+            val html = cleanArticleHtml(body, url ?: feed.url)
             val snippet = Jsoup.parseBodyFragment(description ?: html).text().take(350)
             val published = item.field("pubDate", "published", "date", "updated")?.let(::parseDate)
             val author = item.child("author")?.field("name") ?: item.field("creator", "author")
@@ -113,8 +113,11 @@ internal class FeedRepository(private val directory: File) {
 }
 
 private val articleTags = Safelist.relaxed()
+    .addTags("figure", "figcaption")
     .addAttributes("img", "title", "alt", "src")
     .removeProtocols("a", "href", "ftp", "mailto")
+
+internal fun cleanArticleHtml(html: String, base: String): String = Jsoup.clean(html, base, articleTags)
 
 private fun Element.child(name: String): Element? = children().firstOrNull {
     it.tagName() == name || it.tagName().substringAfter(':') == name

@@ -39,6 +39,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
+import org.jsoup.Jsoup
 import org.jsoup.nodes.Entities
 import java.io.File
 
@@ -349,13 +350,38 @@ private fun ArticleReader(
     val context = LocalContext.current
     val article = pages[pager.settledPage]
     val pageChanged by rememberUpdatedState(onPage)
+    var readingId by rememberSaveable { mutableStateOf<String?>(null) }
+    var loading by remember { mutableStateOf(false) }
+    var extractionError by remember { mutableStateOf(false) }
+    val extracted = remember { mutableStateMapOf<String, String>() }
+    val reading = readingId == article.id
     LaunchedEffect(article.id) { pageChanged(article.id) }
+    LaunchedEffect(article.id, reading) {
+        loading = false
+        extractionError = false
+        val url = article.url
+        if (reading && url != null && article.id !in extracted) {
+            loading = true
+            try {
+                extracted[article.id] = loadReadingMode(url)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                extractionError = true
+            } finally {
+                loading = false
+            }
+        }
+    }
 
     Column(modifier.fillMaxHeight()) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onClose) { Text("Back to list") }
+            TextButton(onClick = onClose) { Text("Back") }
             article.url?.let { url ->
-                TextButton(onClick = { openBrowser(context, url) }) { Text("Open original") }
+                TextButton(onClick = { readingId = if (reading) null else article.id }) {
+                    Text(if (reading) "Feed view" else "Reading mode")
+                }
+                TextButton(onClick = { openBrowser(context, url) }) { Text("Original") }
             }
             Text(
                 "${pager.settledPage + 1} of ${pages.size}",
@@ -364,8 +390,19 @@ private fun ArticleReader(
             )
         }
         HorizontalDivider()
+        if (reading && loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (reading && extractionError) {
+            Text(
+                "Couldn’t load the full article. Showing feed content.",
+                Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
         HorizontalPager(state = pager, modifier = Modifier.weight(1f), key = { pages[it].id }) { page ->
-            ArticleBody(pages[page], Modifier.fillMaxSize())
+            val item = pages[page]
+            val content = if (item.id == readingId) extracted[item.id] ?: item.html else item.html
+            ArticleBody(item, content, Modifier.fillMaxSize())
         }
         HorizontalDivider()
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
@@ -391,9 +428,21 @@ private fun matchesSource(article: Article, source: String): Boolean =
     source == ALL || article.feed == source || article.feed in feedCategories[source].orEmpty()
 
 @Composable
-private fun ArticleBody(article: Article, modifier: Modifier = Modifier) {
+private fun ArticleBody(article: Article, content: String, modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    val html = remember(article) {
+    val images = remember(content) {
+        Jsoup.parseBodyFragment(content).select("img[src]").associate { image ->
+            val url = image.attr("src")
+            val caption = listOfNotNull(
+                image.attr("title").trim().ifEmpty { null },
+                image.attr("alt").trim().ifEmpty { null },
+                image.closest("figure")?.selectFirst("figcaption")?.text()?.takeIf(String::isNotBlank),
+            ).distinct().joinToString("\n\n")
+            url to ArticleImage(url, caption)
+        }
+    }
+    var selectedImage by remember(content) { mutableStateOf<ArticleImage?>(null) }
+    val html = remember(article, content) {
         val byline = listOfNotNull(article.feed, article.date.ifBlank { null }, article.author)
             .joinToString(" · ")
         """
@@ -410,29 +459,42 @@ private fun ArticleBody(article: Article, modifier: Modifier = Modifier) {
         </style></head><body>
         <div class="byline">${Entities.escape(byline)}</div>
         <h1>${Entities.escape(article.title)}</h1>
-        ${article.html.ifBlank { "<p>This feed did not include article text.</p>" }}
+        ${content.ifBlank { "<p>This feed did not include article text.</p>" }}
         </body></html>
         """.trimIndent()
     }
 
-    AndroidView(
-        modifier = modifier,
-        factory = {
-            WebView(it).apply {
-                settings.allowFileAccess = false
-                settings.allowContentAccess = false
-                settings.javaScriptEnabled = false
-                webViewClient = object : WebViewClient() {
-                    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                        if (request.isForMainFrame && request.hasGesture()) openBrowser(context, request.url.toString())
-                        return true
+    key(html) {
+        AndroidView(
+            modifier = modifier,
+            factory = {
+                WebView(it).apply {
+                    settings.allowFileAccess = false
+                    settings.allowContentAccess = false
+                    settings.javaScriptEnabled = false
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                            if (request.isForMainFrame && request.hasGesture()) openBrowser(context, request.url.toString())
+                            return true
+                        }
                     }
+                    setOnLongClickListener {
+                        val hit = hitTestResult
+                        if (hit.type !in setOf(WebView.HitTestResult.IMAGE_TYPE, WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE)) {
+                            return@setOnLongClickListener false
+                        }
+                        val url = hit.extra ?: return@setOnLongClickListener false
+                        if (Uri.parse(url).scheme != "https") return@setOnLongClickListener false
+                        selectedImage = images[url] ?: ArticleImage(url, "")
+                        true
+                    }
+                    loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
                 }
-                loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
-            }
-        },
-        onRelease = { it.destroy() },
-    )
+            },
+            onRelease = { it.destroy() },
+        )
+    }
+    selectedImage?.let { ArticleImageActions(it) { selectedImage = null } }
 }
 
 private fun openBrowser(context: Context, url: String) {
