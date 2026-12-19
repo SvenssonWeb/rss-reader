@@ -24,6 +24,26 @@ class ArticleImageTest {
     }
 
     @Test
+    fun usesNamespaceDeclaredOnTheThumbnailItself() {
+        val item = parseItem(
+            """<item>
+                <m:thumbnail xmlns:m="http://search.yahoo.com/mrss/" url="/image.png"/>
+            </item>""",
+        )
+        assertEquals("https://example.org/image.png", findArticleImage(item, "", null, base))
+    }
+
+    @Test
+    fun ignoresThumbnailInUnrelatedNamespace() {
+        val item = parseItem(
+            """<item xmlns:media="http://search.yahoo.com/mrss/">
+                <media:thumbnail xmlns:media="https://example.org/other" url="/wrong.png"/>
+            </item>""",
+        )
+        assertNull(findArticleImage(item, "", null, base))
+    }
+
+    @Test
     fun acceptsAtomImageEnclosureAndRejectsVideo() {
         val item = parseItem(
             """<entry>
