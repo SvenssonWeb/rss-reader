@@ -21,11 +21,12 @@ import coil3.compose.AsyncImage
 @Composable
 internal fun ArticleThumbnail(
     url: String,
+    refreshGeneration: Int,
     openArticle: () -> Unit,
     showPreview: () -> Unit,
     hidePreview: () -> Unit,
 ) {
-    var failed by remember(url) { mutableStateOf(false) }
+    var failed by remember(url, refreshGeneration) { mutableStateOf(false) }
     val open by rememberUpdatedState(openArticle)
     val show by rememberUpdatedState(showPreview)
     val hide by rememberUpdatedState(hidePreview)
@@ -63,13 +64,14 @@ internal fun ArticleThumbnail(
 }
 
 @Composable
-internal fun ArticleImagePeek(url: String, modifier: Modifier = Modifier) {
+internal fun ArticleImagePeek(url: String, onError: () -> Unit, modifier: Modifier = Modifier) {
     Box(modifier.background(Color.Black.copy(alpha = 0.9f)), contentAlignment = Alignment.Center) {
         AsyncImage(
             model = url,
             contentDescription = "Image preview",
             contentScale = ContentScale.Fit,
             modifier = Modifier.fillMaxSize().padding(16.dp),
+            onError = { onError() },
         )
     }
 }
