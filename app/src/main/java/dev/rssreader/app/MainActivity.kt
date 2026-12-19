@@ -114,6 +114,7 @@ private fun ReaderApp(
     var addingFeed by remember { mutableStateOf(false) }
     var addFeedError by remember { mutableStateOf<String?>(null) }
     var managingFeedId by rememberSaveable { mutableStateOf<String?>(null) }
+    var imagePreview by remember { mutableStateOf<Pair<String, String>?>(null) }
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
@@ -285,8 +286,18 @@ private fun ReaderApp(
                                                     fontWeight = if (article.id in read) FontWeight.Normal else FontWeight.Bold,
                                                 )
                                                 if (article.snippet.isNotBlank()) {
-                                                Text(article.snippet, style = MaterialTheme.typography.bodySmall, maxLines = 2)
+                                                    Text(article.snippet, style = MaterialTheme.typography.bodySmall, maxLines = 2)
+                                                }
                                             }
+                                            article.imageUrl?.let { url ->
+                                                ArticleThumbnail(
+                                                    url = url,
+                                                    openArticle = { open(article) },
+                                                    showPreview = { imagePreview = article.id to url },
+                                                    hidePreview = {
+                                                        if (imagePreview?.first == article.id) imagePreview = null
+                                                    },
+                                                )
                                             }
                                             TextButton(onClick = {
                                                 setRead(if (article.id in read) read - article.id else read + article.id)
@@ -332,6 +343,9 @@ private fun ReaderApp(
                         }
                     }
                 }
+            }
+            imagePreview?.let { (_, url) ->
+                ArticleImagePeek(url, Modifier.fillMaxSize())
             }
         }
     }

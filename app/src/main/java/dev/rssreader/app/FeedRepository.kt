@@ -66,6 +66,7 @@ internal data class Article(
     val url: String?,
     val author: String?,
     val discussionUrl: String?,
+    val imageUrl: String?,
 ) {
     val date: String get() = published?.let { dateFormat.format(it.atZone(ZoneId.systemDefault())) }.orEmpty()
 }
@@ -166,11 +167,39 @@ internal class FeedRepository(private val directory: File) {
             val description = item.markup("description", "summary")
             val body = item.markup("content:encoded", "content") ?: description.orEmpty()
             val html = cleanArticleHtml(body, url ?: feed.url)
+            val imageUrl = findArticleImage(item, html, description, url ?: feed.url)
             val snippet = Jsoup.parseBodyFragment(description ?: html).text().take(350)
             val published = item.field("pubDate", "published", "date", "updated")?.let(::parseDate)
             val author = item.child("author")?.field("name") ?: item.field("creator", "author")
-            Article("${feed.id}:$guid", feed.id, feed.name, published, title, snippet, html, url, author, discussionUrl)
+            Article("${feed.id}:$guid", feed.id, feed.name, published, title, snippet, html, url, author, discussionUrl, imageUrl)
         }.distinctBy { it.id }
+    }
+}
+
+internal fun findArticleImage(item: Element, html: String, description: String?, base: String): String? {
+    val media = item.getAllElements().toList().filter { element ->
+        val prefix = element.tagName().substringBefore(':', "")
+        prefix.isNotEmpty() && (prefix == "media" || element.parents().any {
+            it.attr("xmlns:$prefix") == "http://search.yahoo.com/mrss/"
+        })
+    }
+    val candidates =
+        media.filter { it.tagName().substringAfter(':') == "thumbnail" }.map { it.attr("url") } +
+        media.filter {
+            it.tagName().substringAfter(':') == "content" &&
+                (it.attr("medium") == "image" || it.attr("type").startsWith("image/"))
+        }.map { it.attr("url") } +
+        item.children().toList().filter {
+            val tag = it.tagName().substringAfter(':')
+            it.attr("type").startsWith("image/") &&
+                (tag == "enclosure" || (tag == "link" && it.attr("rel") == "enclosure"))
+        }.map { it.attr("url").ifBlank { it.attr("href") } } +
+        Jsoup.parseBodyFragment(html).select("img[src]").map { it.attr("src") } +
+        Jsoup.parseBodyFragment(description.orEmpty()).select("img[src]").map { it.attr("src") }
+
+    return candidates.firstNotNullOfOrNull { candidate ->
+        candidate.takeIf(String::isNotBlank)?.let { safeWebUrl(it, base) }
+            ?.takeIf { it.startsWith("https://") }
     }
 }
 
