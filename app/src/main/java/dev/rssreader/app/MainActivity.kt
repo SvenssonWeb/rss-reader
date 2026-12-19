@@ -292,6 +292,7 @@ private fun ReaderApp(
                                             article.imageUrl?.let { url ->
                                                 ArticleThumbnail(
                                                     url = url,
+                                                    refreshGeneration = refreshRequest,
                                                     openArticle = { open(article) },
                                                     showPreview = { imagePreview = article.id to url },
                                                     hidePreview = {
@@ -344,8 +345,12 @@ private fun ReaderApp(
                     }
                 }
             }
-            imagePreview?.let { (_, url) ->
-                ArticleImagePeek(url, Modifier.fillMaxSize())
+            imagePreview?.let { preview ->
+                ArticleImagePeek(
+                    url = preview.second,
+                    onError = { if (imagePreview == preview) imagePreview = null },
+                    modifier = Modifier.fillMaxSize(),
+                )
             }
         }
     }

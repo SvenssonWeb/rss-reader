@@ -179,9 +179,11 @@ internal class FeedRepository(private val directory: File) {
 internal fun findArticleImage(item: Element, html: String, description: String?, base: String): String? {
     val media = item.getAllElements().toList().filter { element ->
         val prefix = element.tagName().substringBefore(':', "")
-        prefix.isNotEmpty() && (prefix == "media" || element.parents().any {
-            it.attr("xmlns:$prefix") == "http://search.yahoo.com/mrss/"
-        })
+        if (prefix.isEmpty()) return@filter false
+        val declaration = "xmlns:$prefix"
+        val namespace = (listOf(element) + element.parents())
+            .firstOrNull { it.hasAttr(declaration) }?.attr(declaration)
+        namespace == "http://search.yahoo.com/mrss/" || (namespace == null && prefix == "media")
     }
     val candidates =
         media.filter { it.tagName().substringAfter(':') == "thumbnail" }.map { it.attr("url") } +
