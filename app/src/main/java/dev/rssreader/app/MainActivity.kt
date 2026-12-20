@@ -505,22 +505,28 @@ private fun ArticleReader(
     val article = pages[pager.settledPage]
     val pageChanged by rememberUpdatedState(onPage)
     var loading by remember { mutableStateOf(false) }
-    var extractionError by remember { mutableStateOf(false) }
+    var extractionError by remember { mutableStateOf<String?>(null) }
+    var retryExtraction by remember { mutableIntStateOf(0) }
+    var webArticleId by rememberSaveable { mutableStateOf<String?>(null) }
     val extracted = remember { mutableStateMapOf<String, String>() }
     val reading = article.url != null && article.feedId in readingFeeds
+    val showingWebPage = webArticleId == article.id
+    BackHandler(showingWebPage) { webArticleId = null }
     LaunchedEffect(article.id) { pageChanged(article.id) }
-    LaunchedEffect(article.id, reading) {
+    LaunchedEffect(article.id, reading, retryExtraction) {
         loading = false
-        extractionError = false
+        extractionError = null
         val url = article.url
         if (url != null && article.feedId in readingFeeds && article.id !in extracted) {
             loading = true
             try {
-                extracted[article.id] = loadReadingMode(url)
+                extracted[article.id] = loadReadingMode(url, article.title)
             } catch (error: CancellationException) {
                 throw error
+            } catch (error: ReadingModeException) {
+                extractionError = error.message
             } catch (_: Exception) {
-                extractionError = true
+                extractionError = "Couldn’t load the full article. Check your connection and try again."
             } finally {
                 loading = false
             }
@@ -529,12 +535,17 @@ private fun ArticleReader(
 
     Column(modifier.fillMaxHeight()) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onClose) { Text("Back") }
-            article.url?.let { url ->
-                TextButton(onClick = { setReadingMode(article.feedId, !reading) }) {
+            TextButton(onClick = {
+                if (showingWebPage) webArticleId = null else onClose()
+            }) { Text("Back") }
+            article.url?.let {
+                TextButton(onClick = {
+                    webArticleId = null
+                    setReadingMode(article.feedId, !reading)
+                }) {
                     Text(if (reading) "Feed view" else "Reading mode")
                 }
-                TextButton(onClick = { openBrowser(context, url) }) { Text("Original") }
+                TextButton(onClick = { webArticleId = article.id }, enabled = !showingWebPage) { Text("Original") }
             }
             Text(
                 "${pager.settledPage + 1} of ${pages.size}",
@@ -543,24 +554,45 @@ private fun ArticleReader(
             )
         }
         HorizontalDivider()
-        if (reading && loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-        if (reading && extractionError) {
-            Text(
-                "Couldn’t load the full article. Showing feed content.",
-                Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-                color = MaterialTheme.colorScheme.error,
-                style = MaterialTheme.typography.bodySmall,
-            )
-        }
-        HorizontalPager(state = pager, modifier = Modifier.weight(1f), key = { pages[it].id }) { page ->
-            val item = pages[page]
-            val content = if (item.feedId in readingFeeds) extracted[item.id] ?: item.html else item.html
-            ArticleBody(item, content, Modifier.fillMaxSize())
+        if (showingWebPage) {
+            key(article.id) {
+                PublisherPage(
+                    article = article,
+                    modifier = Modifier.weight(1f),
+                    onReturn = { webArticleId = null },
+                    onExtracted = { content ->
+                        extracted[article.id] = content
+                        extractionError = null
+                        webArticleId = null
+                        setReadingMode(article.feedId, true)
+                    },
+                    onOpenExternal = { url -> openBrowser(context, url) },
+                )
+            }
+        } else {
+            if (reading && loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (reading && extractionError != null) {
+                Text(
+                    "${extractionError} Showing feed content.",
+                    Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    TextButton(onClick = { retryExtraction++ }) { Text("Retry") }
+                    TextButton(onClick = { webArticleId = article.id }) { Text("Open web page") }
+                }
+            }
+            HorizontalPager(state = pager, modifier = Modifier.weight(1f), key = { pages[it].id }) { page ->
+                val item = pages[page]
+                val content = if (item.feedId in readingFeeds) extracted[item.id] ?: item.html else item.html
+                ArticleBody(item, content, Modifier.fillMaxSize())
+            }
         }
         HorizontalDivider()
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
             TextButton(
-                enabled = pager.currentPage > 0,
+                enabled = !showingWebPage && pager.currentPage > 0,
                 onClick = { scope.launch { pager.animateScrollToPage((pager.currentPage - 1).coerceAtLeast(0)) } },
             ) { Text("Previous") }
             TextButton(
@@ -568,7 +600,7 @@ private fun ArticleReader(
                 onClick = { onKeepUnread(article.id) },
             ) { Text(if (article.id in keepUnread) "Kept unread" else "Keep unread") }
             TextButton(
-                enabled = pager.currentPage < pages.lastIndex,
+                enabled = !showingWebPage && pager.currentPage < pages.lastIndex,
                 onClick = { scope.launch { pager.animateScrollToPage((pager.currentPage + 1).coerceAtMost(pages.lastIndex)) } },
             ) { Text("Next") }
         }
