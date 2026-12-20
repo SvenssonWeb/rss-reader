@@ -35,17 +35,16 @@ jobs:
           distribution: temurin
           java-version: '17'
           cache: gradle
-      - name: Test and assemble
-        run: bash gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug
-      - name: Build unsigned bundle
+      - name: Check publishing logic
+        run: python3 -B scripts/test_play.py
+      - name: Test and build APK and unsigned bundle
         id: version
-        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode != 'check'
         run: |
           code=$(date -u +%s)
           echo "code=$code" >> "$GITHUB_OUTPUT"
-          bash gradlew --no-daemon -PinternalVersionCode="$code" :app:bundleRelease
+          bash gradlew --no-daemon -PinternalVersionCode="$code" :app:testDebugUnitTest :app:assembleDebug :app:bundleRelease
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: steps.version.outputs.code
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && (inputs.mode == 'bundle' || inputs.mode == 'internal')
         with:
           name: unsigned-${{ steps.version.outputs.code }}
           path: app/build/outputs/bundle/release/app-release.aab
