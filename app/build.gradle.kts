@@ -8,7 +8,7 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "dev.rssreader.app"
+        applicationId = "se.kriko.rssreader"
         minSdk = 26
         targetSdk = 36
         val buildNumber = providers.gradleProperty("internalVersionCode").orNull?.toInt()
