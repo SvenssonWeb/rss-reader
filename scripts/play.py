@@ -7,7 +7,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 HOST = "https://androidpublisher.googleapis.com"
-EDITS = "/androidpublisher/v3/applications/dev.rssreader.app/edits"
+EDITS = "/androidpublisher/v3/applications/se.kriko.rssreader/edits"
 
 
 def request(method, path, body=None, media=False):

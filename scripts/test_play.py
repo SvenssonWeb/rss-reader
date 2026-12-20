@@ -5,6 +5,11 @@ import play
 
 
 class PublishTest(unittest.TestCase):
+    def test_registered_package(self):
+        self.assertEqual(play.EDITS, "/androidpublisher/v3/applications/se.kriko.rssreader/edits")
+        gradle = play.Path(__file__).resolve().parents[1] / "app/build.gradle.kts"
+        self.assertIn('applicationId = "se.kriko.rssreader"', gradle.read_text(encoding="utf-8"))
+
     @patch("play.Path.read_bytes", return_value=b"bundle")
     @patch("play.request")
     def test_internal_only(self, send, read):
