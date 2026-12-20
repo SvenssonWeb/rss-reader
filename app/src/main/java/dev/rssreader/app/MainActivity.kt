@@ -32,6 +32,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import kotlin.math.roundToInt
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.text.font.FontWeight
@@ -156,6 +159,16 @@ private fun ReaderApp(
     val pages = session.mapNotNull { id -> articles.firstOrNull { it.id == id } }
     val active = selected
 
+    val preferences = LocalContext.current.getSharedPreferences("reading", Context.MODE_PRIVATE)
+    var appearance by remember { mutableStateOf(Appearance.load(preferences.all)) }
+    var showAppearance by rememberSaveable { mutableStateOf(false) }
+    if (showAppearance) {
+        AppearanceDialog(appearance, change = {
+            appearance = it
+            it.save(preferences)
+        }, close = { showAppearance = false })
+    }
+
     fun open(article: Article) {
         session = ArrayList(visible.map { it.id })
         sessionNumber++
@@ -213,6 +226,9 @@ private fun ReaderApp(
                                     addFeedError = null
                                     showAddFeed = true
                                 }, shape = RectangleShape) { Text("Add feed") }
+                                TextButton(onClick = { showAppearance = true }, shape = RectangleShape) {
+                                    Text("Appearance")
+                                }
                                 FeedDrawerRow(
                                     name = ALL,
                                     unreadCount = unreadCount(ALL),
@@ -275,7 +291,7 @@ private fun ReaderApp(
                                             Modifier.fillMaxWidth().clickable { open(article) }.padding(start = 12.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
-                                            Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
+                                            Column(Modifier.weight(1f).padding(vertical = appearance.density.padding.dp)) {
                                                 Text(
                                                     "${article.feed}  ·  ${article.date}",
                                                     style = MaterialTheme.typography.labelSmall,
@@ -286,7 +302,7 @@ private fun ReaderApp(
                                                     fontWeight = if (article.id in read) FontWeight.Normal else FontWeight.Bold,
                                                 )
                                                 if (article.snippet.isNotBlank()) {
-                                                    Text(article.snippet, style = MaterialTheme.typography.bodySmall, maxLines = 2)
+                                                    Text(article.snippet, style = MaterialTheme.typography.bodySmall, maxLines = appearance.density.lines)
                                                 }
                                             }
                                             article.listImage?.let { image ->
@@ -320,6 +336,8 @@ private fun ReaderApp(
                         if (active != null && pages.isNotEmpty()) {
                             key(sessionNumber) {
                                 ArticleReader(
+                                    appearance = appearance,
+                                    onAppearance = { showAppearance = true },
                                     readingFeeds = readingFeeds,
                                     setReadingMode = setReadingMode,
                                     pages = pages,
@@ -487,6 +505,8 @@ private fun FeedDrawerRow(
 
 @Composable
 private fun ArticleReader(
+    appearance: Appearance,
+    onAppearance: () -> Unit,
     readingFeeds: Set<String>,
     setReadingMode: (String, Boolean) -> Unit,
     pages: List<Article>,
@@ -589,15 +609,16 @@ private fun ArticleReader(
             HorizontalPager(state = pager, modifier = Modifier.weight(1f), key = { pages[it].id }) { page ->
                 val item = pages[page]
                 val content = if (item.feedId in readingFeeds || simplified[item.id] == true) extracted[item.id] ?: item.html else item.html
-                ArticleBody(item, content, Modifier.fillMaxSize())
+                ArticleBody(item, content, appearance, Modifier.fillMaxSize())
             }
         }
         HorizontalDivider()
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
             TextButton(
                 enabled = !showingWebPage && pager.currentPage > 0,
                 onClick = { scope.launch { pager.animateScrollToPage((pager.currentPage - 1).coerceAtLeast(0)) } },
             ) { Text("Previous") }
+            TextButton(onClick = onAppearance) { Text("Aa", Modifier.semantics { contentDescription = "Appearance" }) }
             TextButton(
                 enabled = article.id !in keepUnread,
                 onClick = { onKeepUnread(article.id) },
@@ -615,7 +636,7 @@ private fun matchesSource(feedId: String, source: String, subscriptions: Map<Str
         subscriptions[feedId]?.let { source == folderSource(it.category) } == true
 
 @Composable
-private fun ArticleBody(article: Article, content: String, modifier: Modifier = Modifier) {
+private fun ArticleBody(article: Article, content: String, appearance: Appearance, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val images = remember(content) {
         Jsoup.parseBodyFragment(content).select("img[src]").associate { image ->
@@ -629,7 +650,7 @@ private fun ArticleBody(article: Article, content: String, modifier: Modifier = 
         }
     }
     var selectedImage by remember(content) { mutableStateOf<ArticleImage?>(null) }
-    val html = remember(article, content) {
+    val html = remember(article, content, appearance.font) {
         val byline = listOfNotNull(article.feed, article.date.ifBlank { null }, article.author)
             .joinToString(" · ")
         val discussion = article.discussionUrl?.let { url ->
@@ -641,7 +662,7 @@ private fun ArticleBody(article: Article, content: String, modifier: Modifier = 
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https:; style-src 'unsafe-inline'">
         <style>
-          body { color: #242927; background: #fff; margin: 20px; font: 1.05rem/1.6 sans-serif; overflow-wrap: anywhere; }
+          body { color: #242927; background: #fff; margin: 20px; font: 1.05rem/1.6 ${appearance.font.css}; overflow-wrap: anywhere; }
           h1 { font-size: 1.65rem; line-height: 1.2; margin: .4em 0 .65em; }
           .byline { color: #48534f; font-size: .85rem; }
           img { max-width: 100%; height: auto; }
@@ -657,7 +678,9 @@ private fun ArticleBody(article: Article, content: String, modifier: Modifier = 
     }
 
     key(html) {
+        val zoom = (appearance.size.percent * androidx.compose.ui.platform.LocalConfiguration.current.fontScale).roundToInt()
         AndroidView(
+            update = { it.settings.textZoom = zoom },
             modifier = modifier,
             factory = {
                 WebView(it).apply {
