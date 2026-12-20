@@ -650,7 +650,8 @@ private fun ArticleBody(article: Article, content: String, appearance: Appearanc
         }
     }
     var selectedImage by remember(content) { mutableStateOf<ArticleImage?>(null) }
-    val html = remember(article, content) {
+    var scrollOffset by remember(article, content) { mutableIntStateOf(0) }
+    val html = remember(article, content, appearance.font) {
         val byline = listOfNotNull(article.feed, article.date.ifBlank { null }, article.author)
             .joinToString(" · ")
         val discussion = article.discussionUrl?.let { url ->
@@ -662,7 +663,7 @@ private fun ArticleBody(article: Article, content: String, appearance: Appearanc
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https:; style-src 'unsafe-inline'">
         <style>
-          body { color: #242927; background: #fff; margin: 20px; font-size: 1.05rem; line-height: 1.6; overflow-wrap: anywhere; }
+          body { color: #242927; background: #fff; margin: 20px; font: 1.05rem/1.6 ${appearance.font.css}; overflow-wrap: anywhere; }
           h1 { font-size: 1.65rem; line-height: 1.2; margin: .4em 0 .65em; }
           .byline { color: #48534f; font-size: .85rem; }
           img { max-width: 100%; height: auto; }
@@ -681,7 +682,6 @@ private fun ArticleBody(article: Article, content: String, appearance: Appearanc
         val zoom = (appearance.size.percent * androidx.compose.ui.platform.LocalConfiguration.current.fontScale).roundToInt()
         AndroidView(
             update = { view ->
-                view.settings.standardFontFamily = appearance.font.css
                 view.settings.textZoom = zoom
             },
             modifier = modifier,
@@ -690,7 +690,20 @@ private fun ArticleBody(article: Article, content: String, appearance: Appearanc
                     settings.allowFileAccess = false
                     settings.allowContentAccess = false
                     settings.javaScriptEnabled = false
+                    settings.textZoom = zoom
+                    val restoreOffset = scrollOffset
+                    setOnScrollChangeListener { _, _, y, _, _ -> scrollOffset = y }
                     webViewClient = object : WebViewClient() {
+                        override fun onPageFinished(view: WebView, url: String) {
+                            if (restoreOffset <= 0) return
+                            view.postVisualStateCallback(0, object : WebView.VisualStateCallback() {
+                                override fun onComplete(requestId: Long) {
+                                    if (!view.isAttachedToWindow || view.scrollY != 0) return
+                                    view.scrollTo(0, restoreOffset)
+                                }
+                            })
+                        }
+
                         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                             if (request.isForMainFrame && request.hasGesture()) openBrowser(context, request.url.toString())
                             return true
@@ -709,7 +722,10 @@ private fun ArticleBody(article: Article, content: String, appearance: Appearanc
                     loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
                 }
             },
-            onRelease = { it.destroy() },
+            onRelease = {
+                it.setOnScrollChangeListener(null)
+                it.destroy()
+            },
         )
     }
     selectedImage?.let { ArticleImageActions(it) { selectedImage = null } }
