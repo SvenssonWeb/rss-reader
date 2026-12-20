@@ -10,7 +10,7 @@ The repository is public. Standard Linux runners are free for public repositorie
 
 ## One-time setup after review and merge
 
-1. Confirm **dev.rssreader.app** is the intended permanent package before first upload. If already registered, check the existing upload certificate and highest version code first. Use the existing upload key. Never generate a replacement for an existing registration here.
+1. RSS Reader is registered as **se.kriko.rssreader** in Play Console. The Kotlin namespace stays `dev.rssreader.app`. If a bundle has already been uploaded, check the existing upload certificate and highest version code first. Reuse the registered upload key.
 2. In [Settings → Environments](https://github.com/SvenssonWeb/rss-reader/settings/environments) create **play-internal**. Under Deployment branches and tags select **Selected branches and tags**, add a **branch** rule for **main** only. Save before adding secrets. Limit write access and review changes to workflows and scripts on main.
 3. For a new app only, run the following in PowerShell with a JDK on PATH. Use a unique password from a password manager at the prompt. Save a secure offline backup of the file and password. Keep the Play app signing key separate.
 
