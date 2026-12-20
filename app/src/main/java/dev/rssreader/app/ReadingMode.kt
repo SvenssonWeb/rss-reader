@@ -107,15 +107,36 @@ private fun contentScore(element: Element): Int {
 
 private fun restoreLazyImages(content: Element, base: String) {
     for (image in content.select("img")) {
-        val source = listOf("data-src", "data-original", "data-lazy-src", "src")
+        val current = resolveImage(image.attr("src"), base)
+        val placeholder = current == null || Regex("(?i)(placeholder|spacer|blank|transparent|pixel|loading)")
+            .containsMatchIn(URI(current).path.orEmpty().substringAfterLast('/'))
+        if (!placeholder) continue
+        val source = listOf("data-src", "data-original", "data-lazy-src")
             .firstNotNullOfOrNull { attribute -> resolveImage(image.attr(attribute), base) }
             ?: listOf("data-srcset", "srcset").firstNotNullOfOrNull { attribute ->
-                image.attr(attribute).split(',').asReversed().firstNotNullOfOrNull { candidate ->
-                    resolveImage(candidate.trim().substringBefore(' '), base)
+                srcsetUrls(image.attr(attribute)).asReversed().firstNotNullOfOrNull { candidate ->
+                    resolveImage(candidate, base)
                 }
-            }
+            } ?: current
         if (source != null) image.attr("src", source)
     }
+}
+
+private fun srcsetUrls(value: String): List<String> {
+    val urls = mutableListOf<String>()
+    var index = 0
+    while (index < value.length) {
+        while (index < value.length && (value[index].isWhitespace() || value[index] == ',')) index++
+        val start = index
+        while (index < value.length && !value[index].isWhitespace()) index++
+        val token = value.substring(start, index)
+        if (token.isEmpty()) break
+        urls.add(token.trimEnd(','))
+        if (!token.endsWith(',')) {
+            while (index < value.length && value[index] != ',') index++
+        }
+    }
+    return urls
 }
 
 private fun resolveImage(value: String, base: String): String? =
