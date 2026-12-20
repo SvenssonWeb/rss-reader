@@ -509,15 +509,17 @@ private fun ArticleReader(
     var retryExtraction by remember { mutableIntStateOf(0) }
     var webArticleId by rememberSaveable { mutableStateOf<String?>(null) }
     val extracted = remember { mutableStateMapOf<String, String>() }
-    val reading = article.url != null && article.feedId in readingFeeds
+    val simplified = remember { mutableStateMapOf<String, Boolean>() }
+    val feedReading = article.url != null && article.feedId in readingFeeds
+    val reading = feedReading || simplified[article.id] == true
     val showingWebPage = webArticleId == article.id
     BackHandler(showingWebPage) { webArticleId = null }
     LaunchedEffect(article.id) { pageChanged(article.id) }
-    LaunchedEffect(article.id, reading, retryExtraction) {
+    LaunchedEffect(article.id, feedReading, retryExtraction, showingWebPage) {
         loading = false
         extractionError = null
         val url = article.url
-        if (url != null && article.feedId in readingFeeds && article.id !in extracted) {
+        if (url != null && feedReading && !showingWebPage && article.id !in extracted) {
             loading = true
             try {
                 extracted[article.id] = loadReadingMode(url, article.title)
@@ -541,7 +543,8 @@ private fun ArticleReader(
             article.url?.let {
                 TextButton(onClick = {
                     webArticleId = null
-                    setReadingMode(article.feedId, !reading)
+                    simplified.remove(article.id)
+                    if (feedReading || !reading) setReadingMode(article.feedId, !reading)
                 }) {
                     Text(if (reading) "Feed view" else "Reading mode")
                 }
@@ -562,9 +565,9 @@ private fun ArticleReader(
                     onReturn = { webArticleId = null },
                     onExtracted = { content ->
                         extracted[article.id] = content
+                        simplified[article.id] = true
                         extractionError = null
                         webArticleId = null
-                        setReadingMode(article.feedId, true)
                     },
                     onOpenExternal = { url -> openBrowser(context, url) },
                 )
@@ -585,7 +588,7 @@ private fun ArticleReader(
             }
             HorizontalPager(state = pager, modifier = Modifier.weight(1f), key = { pages[it].id }) { page ->
                 val item = pages[page]
-                val content = if (item.feedId in readingFeeds) extracted[item.id] ?: item.html else item.html
+                val content = if (item.feedId in readingFeeds || simplified[item.id] == true) extracted[item.id] ?: item.html else item.html
                 ArticleBody(item, content, Modifier.fillMaxSize())
             }
         }

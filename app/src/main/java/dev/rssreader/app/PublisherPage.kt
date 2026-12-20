@@ -37,7 +37,7 @@ internal fun PublisherPage(
     Column(modifier) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
             TextButton(onClick = onReturn) { Text("Return to reader") }
-            TextButton(onClick = { onOpenExternal(webView?.url ?: httpsUrl) }) { Text("Browser") }
+            TextButton(onClick = { onOpenExternal(url) }) { Text("Browser") }
             TextButton(
                 enabled = !loading && !extracting && webView != null,
                 onClick = {
@@ -119,6 +119,13 @@ private const val CAPTURE_VISIBLE_PAGE = """
         for (let i = originals.length - 1; i >= 0; i--) {
             const style = getComputedStyle(originals[i]);
             if (style.display === 'none' || style.visibility === 'hidden') copies[i].remove();
+            else if (originals[i] instanceof HTMLImageElement && originals[i].complete &&
+                     originals[i].naturalWidth > 1 && originals[i].currentSrc) {
+                copies[i].setAttribute('src', originals[i].currentSrc);
+                for (const attr of ['data-src', 'data-original', 'data-lazy-src', 'data-srcset', 'srcset']) {
+                    copies[i].removeAttribute(attr);
+                }
+            }
         }
         const html = clone.outerHTML;
         return html.length <= 5000000 ? html : null;
