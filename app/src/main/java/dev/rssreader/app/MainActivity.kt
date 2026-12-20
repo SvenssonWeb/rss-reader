@@ -289,12 +289,12 @@ private fun ReaderApp(
                                                     Text(article.snippet, style = MaterialTheme.typography.bodySmall, maxLines = 2)
                                                 }
                                             }
-                                            article.imageUrl?.let { url ->
+                                            article.listImage?.let { image ->
                                                 ArticleThumbnail(
-                                                    url = url,
+                                                    url = image.thumbnailUrl,
                                                     refreshGeneration = refreshRequest,
                                                     openArticle = { open(article) },
-                                                    showPreview = { imagePreview = article.id to url },
+                                                    showPreview = { imagePreview = article.id to image.previewUrl },
                                                     hidePreview = {
                                                         if (imagePreview?.first == article.id) imagePreview = null
                                                     },
