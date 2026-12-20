@@ -8,6 +8,25 @@ class ReadingModeTest {
     private val url = "https://example.org/news/story"
 
     @Test
+    fun placeholderUsesSrcsetAndPreservesCommaInUrl() {
+        val result = extractReadingMode(
+            """<article><p>This story contains an image from the publisher.</p>
+                <img src="/placeholder.gif" data-srcset="/small.jpg 400w, /image/upload/w_800,c_fill/photo.jpg 800w"></article>""",
+            url, "Story",
+        )
+        assertEquals("https://example.org/image/upload/w_800,c_fill/photo.jpg", Jsoup.parseBodyFragment(result).selectFirst("img")?.attr("src"))
+    }
+
+    @Test
+    fun existingImageIsPreservedOverStaleLazyMetadata() {
+        val result = extractReadingMode(
+            """<article><p>This story contains an image from the publisher.</p>
+                <img src="/current.jpg" data-src="/stale.jpg"></article>""", url, "Story",
+        )
+        assertEquals("https://example.org/current.jpg", Jsoup.parseBodyFragment(result).selectFirst("img")?.attr("src"))
+    }
+
+    @Test
     fun explicitBodyPreservesStructureAndLazyImage() {
         val result = extractReadingMode(
             """<main><article><h1>Story</h1>
