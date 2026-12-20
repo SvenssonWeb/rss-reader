@@ -37,7 +37,7 @@ bash rss-reader/scripts/play-identity.sh YOUR_PROJECT_ID
 
 ## Maintenance
 
-CI uses UTC Unix seconds as versionCode and 0.1.0-internal.CODE as versionName. Manual runs serialize. Start a fresh run for a new upload, especially after a partial failure. Check the existing Play maximum is lower. Migrate before Unix time reaches Play's 2,100,000,000 ceiling in 2036. Local Gradle defaults stay at 1 / 0.1.0.
+CI uses the Android workflow run number plus one as versionCode and 0.1.0-internal.CODE as versionName. Manual runs serialize. Retries reuse the same code. Start a fresh dispatch for each new upload and check Play before retrying a failed commit. Keep the workflow path stable. If the run counter resets, add an offset above the highest released code. Local Gradle defaults stay at 1 / 0.1.0. Do not release the superseded timestamp draft (1797796023).
 
 With JDK 17, Android SDK 36 and Python 3, run `python3 -B scripts/test_play.py` (mock API only) and `bash gradlew :app:testDebugUnitTest :app:assembleDebug :app:bundleRelease -PinternalVersionCode=123`. On Windows use python and gradlew.bat. Signing uses JDK jarsigner on a separate runner after Gradle. The Python scripts take the paths and environment variables shown in [android.yml](.github/workflows/android.yml). Running play.py with a valid token performs a real release.
 

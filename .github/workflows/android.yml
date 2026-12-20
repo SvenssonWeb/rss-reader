@@ -42,13 +42,15 @@ jobs:
       - name: Test and build APK and unsigned bundle
         id: version
         run: |
-          code=$(date -u +%s)
+          # A new dispatch increments the code. Retries keep the same version.
+          code=$((GITHUB_RUN_NUMBER + 1))
           echo "code=$code" >> "$GITHUB_OUTPUT"
           bash gradlew --no-daemon -PinternalVersionCode="$code" :app:testDebugUnitTest :app:assembleDebug :app:bundleRelease
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && (inputs.mode == 'bundle' || inputs.mode == 'internal')
         with:
           name: unsigned-${{ steps.version.outputs.code }}
+          overwrite: true
           path: app/build/outputs/bundle/release/app-release.aab
           if-no-files-found: error
           retention-days: 1
@@ -82,6 +84,7 @@ jobs:
         if: inputs.mode == 'bundle'
         with:
           name: play-bootstrap-${{ needs.build.outputs.code }}
+          overwrite: true
           path: signed.aab
           retention-days: 1
           if-no-files-found: error
