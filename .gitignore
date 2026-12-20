@@ -4,3 +4,9 @@
 **/build/
 local.properties
 .kotlin/
+*.jks
+*.keystore
+*.p12
+*.pfx
+key.properties
+gha-creds-*.json

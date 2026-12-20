@@ -1,0 +1,44 @@
+# RSS Reader on Play internal testing
+
+PRs and main pushes run unit tests, assemble a debug APK and build an unsigned release bundle. No secrets or artifacts are needed for checks. After merge, open [Actions → Android](https://github.com/SvenssonWeb/rss-reader/actions/workflows/android.yml), select **Run workflow**, branch **main**, and choose:
+
+* **check** runs the same tests and builds.
+* **bundle** signs and saves a bootstrap AAB without contacting Play.
+* **internal** signs and commits a completed release to the internal track. This replaces the track's release list. Coordinate with anyone editing Play Console. There is no production option.
+
+The repository is public. Standard Linux runners are free for public repositories. Gradle dependencies are cached. Manual distribution artifacts expire after one day and can be downloaded by signed-in readers of this public repo. Only use this for public builds. No signing material is cached or archived. Keep the default included storage limits and stop spending at zero if changing visibility. No billing changes are needed.
+
+## One-time setup after review and merge
+
+1. Confirm **dev.rssreader.app** is the intended permanent package before first upload. If already registered, check the existing upload certificate and highest version code first. Use the existing upload key. Never generate a replacement for an existing registration here.
+2. In [Settings → Environments](https://github.com/SvenssonWeb/rss-reader/settings/environments) create **play-internal**. Under Deployment branches and tags select **Selected branches and tags**, add a **branch** rule for **main** only. Save before adding secrets. Limit write access and review changes to workflows and scripts on main.
+3. For a new app only, run the following in PowerShell with a JDK on PATH. Use a unique password from a password manager at the prompt. Save a secure offline backup of the file and password. Keep the Play app signing key separate.
+
+```powershell
+keytool -genkeypair -storetype PKCS12 -keystore "$HOME/rss-upload.p12" -alias upload -keyalg RSA -keysize 3072 -validity 10000 -dname "CN=RSS Reader Upload"
+```
+
+4. Add **environment secrets** in play-internal. Set **UPLOAD_PASSWORD** to the password. For **UPLOAD_STORE**, copy the file as Base64 with the command below on a trusted machine with clipboard sync and history off. Paste directly into the secret field, save, then clear the clipboard with `Set-Clipboard -Value ''`. Never paste either value into a chat, issue or workflow input. Existing keys must use PKCS12, alias upload and matching store/key passwords.
+
+```powershell
+[Convert]::ToBase64String([IO.File]::ReadAllBytes("$HOME/rss-upload.p12")) | Set-Clipboard
+```
+
+5. For a new app, run **bundle**. Download **play-bootstrap-…** from the run summary and unzip it. In [Play Console](https://play.google.com/console) create the app and complete required declarations. Under **Testing → Internal testing**, select testers, create a release, choose Play App Signing with a Google-generated app signing key, upload **signed.aab**, review and roll out to internal testing. Share the opt-in link with testers. Finish any required Play approvals yourself. Skip this step for an already active app using the same upload key.
+6. In [Cloud Shell](https://shell.cloud.google.com/) use a dedicated Google Cloud project without billing. Review [the setup script](scripts/play-identity.sh), then run these commands replacing YOUR_PROJECT_ID. They enable APIs, create a service account with no project roles and allow only this repository's manual main workflow in play-internal to impersonate it. Run once with permission to administer that project. If interrupted, inspect existing resources before resuming the remaining commands. Do not enable billing.
+
+```bash
+git clone --depth 1 https://github.com/SvenssonWeb/rss-reader.git
+bash rss-reader/scripts/play-identity.sh YOUR_PROJECT_ID
+```
+
+7. Copy **PLAY_PROVIDER** and **PLAY_ACCOUNT** from the output into play-internal **environment variables**. In Play Console → Users and permissions invite the PLAY_ACCOUNT email. Grant only RSS Reader app access with **View app information (read-only)** and **Release apps to testing tracks**. No production, financial, account-wide or tester management permissions. Play's testing permission covers other test tracks too. The script fixes the destination to internal. No Google JSON key is needed.
+8. Allow permissions to propagate, then run **internal**. Check the version in Play Console before retrying a failed commit. A successful commit can still require Play processing or review.
+
+## Maintenance
+
+CI uses UTC Unix seconds as versionCode and 0.1.0-internal.CODE as versionName. Manual runs serialize. Start a fresh run for a new upload, especially after a partial failure. Check the existing Play maximum is lower. Migrate before Unix time reaches Play's 2,100,000,000 ceiling in 2036. Local Gradle defaults stay at 1 / 0.1.0.
+
+With JDK 17, Android SDK 36 and Python 3, run `python3 -B scripts/test_play.py` (mock API only) and `bash gradlew :app:testDebugUnitTest :app:assembleDebug :app:bundleRelease -PinternalVersionCode=123`. On Windows use python and gradlew.bat. Signing uses JDK jarsigner on a separate runner after Gradle. The Python scripts take the paths and environment variables shown in [android.yml](.github/workflows/android.yml). Running play.py with a valid token performs a real release.
+
+[Google Play API access](https://developers.google.com/android-publisher/getting_started) · [GitHub Actions billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions)

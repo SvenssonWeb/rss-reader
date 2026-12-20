@@ -11,8 +11,10 @@ android {
         applicationId = "dev.rssreader.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        val buildNumber = providers.gradleProperty("internalVersionCode").orNull?.toInt()
+        require(buildNumber == null || buildNumber in 2..2_100_000_000)
+        versionCode = buildNumber ?: 1
+        versionName = buildNumber?.let { "0.1.0-internal.$it" } ?: "0.1.0"
     }
     buildFeatures {
         compose = true
