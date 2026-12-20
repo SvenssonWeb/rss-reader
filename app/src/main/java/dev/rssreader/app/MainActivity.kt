@@ -650,7 +650,7 @@ private fun ArticleBody(article: Article, content: String, appearance: Appearanc
         }
     }
     var selectedImage by remember(content) { mutableStateOf<ArticleImage?>(null) }
-    val html = remember(article, content, appearance.font) {
+    val html = remember(article, content) {
         val byline = listOfNotNull(article.feed, article.date.ifBlank { null }, article.author)
             .joinToString(" · ")
         val discussion = article.discussionUrl?.let { url ->
@@ -662,7 +662,7 @@ private fun ArticleBody(article: Article, content: String, appearance: Appearanc
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https:; style-src 'unsafe-inline'">
         <style>
-          body { color: #242927; background: #fff; margin: 20px; font: 1.05rem/1.6 ${appearance.font.css}; overflow-wrap: anywhere; }
+          body { color: #242927; background: #fff; margin: 20px; font-size: 1.05rem; line-height: 1.6; overflow-wrap: anywhere; }
           h1 { font-size: 1.65rem; line-height: 1.2; margin: .4em 0 .65em; }
           .byline { color: #48534f; font-size: .85rem; }
           img { max-width: 100%; height: auto; }
@@ -680,7 +680,10 @@ private fun ArticleBody(article: Article, content: String, appearance: Appearanc
     key(html) {
         val zoom = (appearance.size.percent * androidx.compose.ui.platform.LocalConfiguration.current.fontScale).roundToInt()
         AndroidView(
-            update = { it.settings.textZoom = zoom },
+            update = { view ->
+                view.settings.standardFontFamily = appearance.font.css
+                view.settings.textZoom = zoom
+            },
             modifier = modifier,
             factory = {
                 WebView(it).apply {
