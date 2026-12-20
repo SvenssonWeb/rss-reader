@@ -9,7 +9,8 @@ class PublishTest(unittest.TestCase):
     @patch("play.request")
     def test_internal_only(self, send, read):
         send.side_effect = [{"id": "42"}, {"versionCode": 123}, {}, {}]
-        play.publish("test.aab", 123)
+        with patch("builtins.print"):
+            play.publish("test.aab", 123)
         self.assertEqual([c[0][0] for c in send.call_args_list], ["POST", "POST", "PUT", "POST"])
         self.assertEqual(send.call_args_list[2][0][1:], (
             play.EDITS + "/42/tracks/internal",

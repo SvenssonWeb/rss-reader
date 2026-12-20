@@ -36,7 +36,9 @@ jobs:
           java-version: '17'
           cache: gradle
       - name: Check publishing logic
-        run: python3 -B scripts/test_play.py
+        run: |
+          bash -n scripts/play-identity.sh
+          python3 -B scripts/test_play.py
       - name: Test and build APK and unsigned bundle
         id: version
         run: |
