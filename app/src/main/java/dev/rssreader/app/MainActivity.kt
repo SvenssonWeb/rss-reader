@@ -43,7 +43,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
-import org.jsoup.Jsoup
 import org.jsoup.nodes.Entities
 import java.io.File
 
@@ -638,18 +637,8 @@ private fun matchesSource(feedId: String, source: String, subscriptions: Map<Str
 @Composable
 private fun ArticleBody(article: Article, content: String, appearance: Appearance, modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    val images = remember(content) {
-        Jsoup.parseBodyFragment(content).select("img[src]").associate { image ->
-            val url = image.attr("src")
-            val caption = listOfNotNull(
-                image.attr("title").trim().ifEmpty { null },
-                image.attr("alt").trim().ifEmpty { null },
-                image.closest("figure")?.selectFirst("figcaption")?.text()?.takeIf(String::isNotBlank),
-            ).distinct().joinToString("\n\n")
-            url to ArticleImage(url, caption)
-        }
-    }
-    var selectedImage by remember(content) { mutableStateOf<ArticleImage?>(null) }
+    val markup = remember(content) { articleMarkup(content) }
+    var selectedImage by remember(content) { mutableStateOf<ImageSelection?>(null) }
     var scrollOffset by remember(article, content) { mutableIntStateOf(0) }
     val html = remember(article, content, appearance.font) {
         val byline = listOfNotNull(article.feed, article.date.ifBlank { null }, article.author)
@@ -667,13 +656,20 @@ private fun ArticleBody(article: Article, content: String, appearance: Appearanc
           h1 { font-size: 1.65rem; line-height: 1.2; margin: .4em 0 .65em; }
           .byline { color: #48534f; font-size: .85rem; }
           img { max-width: 100%; height: auto; }
+          .caption-frame { display: inline-block; position: relative; max-width: 100%; vertical-align: middle; }
+          .caption-frame img { display: block; }
+          .caption-button { position: absolute; right: 0; bottom: 0; width: 48px; height: 48px;
+                            display: grid; place-items: center; border-radius: 50%; }
+          .caption-button svg { width: 19px; height: 19px; padding: 5px; background: rgba(15,24,22,.86);
+                                border: 1px solid rgba(255,255,255,.9); border-radius: 50%; }
+          .caption-button:focus-visible { outline: 3px solid #009688; outline-offset: -3px; }
           pre, table { display: block; overflow-x: auto; }
           a { color: #315e56; }
         </style></head><body>
         <div class="byline">${Entities.escape(byline)}</div>
         <h1>${Entities.escape(article.title)}</h1>
         $discussion
-        ${content.ifBlank { "<p>This feed did not include article text.</p>" }}
+        ${markup.html.ifBlank { "<p>This feed did not include article text.</p>" }}
         </body></html>
         """.trimIndent()
     }
@@ -705,7 +701,11 @@ private fun ArticleBody(article: Article, content: String, appearance: Appearanc
                         }
 
                         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                            if (request.isForMainFrame && request.hasGesture()) openBrowser(context, request.url.toString())
+                            if (!request.isForMainFrame || !request.hasGesture()) return true
+                            val link = request.url.toString()
+                            val image = markup.captionFor(link)
+                            if (image != null) selectedImage = ImageSelection(image, ImageDialog.Caption)
+                            else openBrowser(context, link)
                             return true
                         }
                     }
@@ -716,7 +716,8 @@ private fun ArticleBody(article: Article, content: String, appearance: Appearanc
                         }
                         val url = hit.extra ?: return@setOnLongClickListener false
                         if (Uri.parse(url).scheme != "https") return@setOnLongClickListener false
-                        selectedImage = images[url] ?: ArticleImage(url, "")
+                        val image = markup.images.lastOrNull { it.url == url } ?: ArticleImage(url, "")
+                        selectedImage = ImageSelection(image, ImageDialog.Actions)
                         true
                     }
                     loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
