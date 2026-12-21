@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import release_notes
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -29,11 +30,19 @@ def publish(bundle, code):
     data = Path(bundle).read_bytes()
     edit = EDITS + "/" + request("POST", EDITS, {})["id"]
     try:
+        track = request("GET", edit + "/tracks/internal")
+        name, notes = release_notes.generate(track, code)
         result = request("POST", "/upload" + edit + "/bundles?uploadType=media", data, True)
         if int(result["versionCode"]) != code:
             raise ValueError("Uploaded version differs from build")
-        release = {"status": "completed", "versionCodes": [str(code)]}
+        release = {"status": "completed", "versionCodes": [str(code)], "name": name,
+                   "releaseNotes": [{"language": "en-US", "text": notes}]}
         request("PUT", edit + "/tracks/internal", {"track": "internal", "releases": [release]})
+        saved = request("GET", edit + "/tracks/internal")
+        if not any(r.get("name") == name and str(code) in r.get("versionCodes", [])
+                   and release["releaseNotes"][0] in r.get("releaseNotes", [])
+                   for r in saved.get("releases", [])):
+            raise RuntimeError("Play did not retain the expected release notes")
         request("POST", edit + ":commit")
     except Exception:
         try:
@@ -41,7 +50,7 @@ def publish(bundle, code):
         except Exception:
             print("Check the edit status in Play Console before retrying.", file=sys.stderr)
         raise
-    print(f"Committed internal version {code}")
+    print(f"Committed internal version {code} with verified en-US notes ({len(notes)} characters)")
 
 
 if __name__ == "__main__":

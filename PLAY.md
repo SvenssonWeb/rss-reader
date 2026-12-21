@@ -37,6 +37,12 @@ bash rss-reader/scripts/play-identity.sh YOUR_PROJECT_ID
 7. Copy **PLAY_PROVIDER** and **PLAY_ACCOUNT** from the output into play-internal **environment variables**. In Play Console → Users and permissions invite the PLAY_ACCOUNT email. Grant only RSS Reader app access with **View app information (read-only)** and **Release apps to testing tracks**. No production, financial, account-wide or tester management permissions. Play's testing permission covers other test tracks too. The script fixes the destination to internal. No Google JSON key is needed.
 8. Allow permissions to propagate, then run **internal**. Check the version in Play Console before retrying a failed commit. A successful commit can still require Play processing or review.
 
+## Automatic release notes
+
+Write merged PR titles for testers. Internal releases use English (US) bullets, newest first, with PR numbers. A leading scope such as `reader:` is removed. Rebased PRs appear once. No PR descriptions, commit messages or external writing services are used. Long notes are shortened to fit Play's 500-character limit. Builds without merged PRs get a short build identifier instead.
+
+The internal release name records the version and Git commit. The next run reads the completed internal release from Play, checks that commit is an ancestor and walks first-parent history from there. Failed builds and PR checks do not advance the baseline. Version 20 is the verified starting point. Keep the generated release name intact. For a manually published version with no commit marker, add the verified version-to-commit mapping to `LEGACY` in `scripts/release_notes.py`. Unknown baselines, GitHub lookup failures and missing notes in the Play edit stop publication.
+
 ## Maintenance
 
 CI uses the Android workflow run number plus one as versionCode and 0.1.0-internal.CODE as versionName. Main and manual runs share a queue with up to 100 pending runs. Retries reuse the same code. Start a fresh dispatch for each new upload and check Play before retrying a failed commit. Keep the workflow path stable. If the run counter resets, add an offset above the highest released code. Local Gradle defaults stay at 1 / 0.1.0. Do not release the superseded timestamp draft (1797796023).
