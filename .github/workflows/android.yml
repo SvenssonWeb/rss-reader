@@ -80,6 +80,7 @@ jobs:
     environment: play-internal
     permissions:
       contents: read
+      pull-requests: read
       id-token: write
     env:
       CODE: ${{ needs.build.outputs.code }}
@@ -87,6 +88,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: unsigned-${{ needs.build.outputs.code }}
@@ -119,4 +121,5 @@ jobs:
         if: needs.build.outputs.mode == 'internal'
         env:
           PLAY_TOKEN: ${{ steps.auth.outputs.access_token }}
+          GH_TOKEN: ${{ github.token }}
         run: python3 scripts/play.py signed.aab "$CODE"
