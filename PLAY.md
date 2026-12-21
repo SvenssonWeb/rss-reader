@@ -1,12 +1,14 @@
 # RSS Reader on Play internal testing
 
-PRs and main pushes run unit tests, assemble a debug APK and build an unsigned release bundle. No secrets or artifacts are needed for checks. After merge, open [Actions → Android](https://github.com/SvenssonWeb/rss-reader/actions/workflows/android.yml), select **Run workflow**, branch **main**, and choose:
+Every push to main, including a merged PR or direct push, automatically publishes to internal testing after the publishing tests, debug and release unit tests, debug APK and release AAB builds succeed. PRs run checks only. The signing job requires a successful build on main. No production track is configured.
+
+For manual checks, bootstrap bundles or a fresh release, open [Actions → Android](https://github.com/SvenssonWeb/rss-reader/actions/workflows/android.yml), select **Run workflow**, branch **main**, and choose:
 
 * **check** runs the same tests and builds.
 * **bundle** signs and saves a bootstrap AAB without contacting Play.
 * **internal** signs and commits a completed release to the internal track. This replaces the track's release list. Coordinate with anyone editing Play Console. There is no production option.
 
-The repository is public. Standard Linux runners are free for public repositories. Gradle dependencies are cached. Manual distribution artifacts expire after one day and can be downloaded by signed-in readers of this public repo. Only use this for public builds. No signing material is cached or archived. Keep the default included storage limits and stop spending at zero if changing visibility. No billing changes are needed.
+The repository is public. Standard Linux runners are free for public repositories. Gradle dependencies are cached. Distribution artifacts expire after one day and can be downloaded by signed-in readers of this public repo. Only use this for public builds. No signing material is cached or archived. Keep the default included storage limits and stop spending at zero if changing visibility. No billing changes are needed.
 
 ## One-time setup after review and merge
 
@@ -25,7 +27,7 @@ keytool -genkeypair -storetype PKCS12 -keystore "$HOME/rss-upload.p12" -alias up
 ```
 
 5. For a new app, run **bundle**. Download **play-bootstrap-…** from the run summary and unzip it. In [Play Console](https://play.google.com/console) create the app and complete required declarations. Under **Testing → Internal testing**, select testers, create a release, choose Play App Signing with a Google-generated app signing key, upload **signed.aab**, review and roll out to internal testing. Share the opt-in link with testers. Finish any required Play approvals yourself. Skip this step for an already active app using the same upload key.
-6. In [Cloud Shell](https://shell.cloud.google.com/) use a dedicated Google Cloud project without billing. Review [the setup script](scripts/play-identity.sh), then run these commands replacing YOUR_PROJECT_ID. They enable APIs, create a service account with no project roles and allow only this repository's manual main workflow in play-internal to impersonate it. Run once with permission to administer that project. If interrupted, inspect existing resources before resuming the remaining commands. Do not enable billing.
+6. In [Cloud Shell](https://shell.cloud.google.com/) use a dedicated Google Cloud project without billing. Review [the setup script](scripts/play-identity.sh), then run these commands replacing YOUR_PROJECT_ID. They enable APIs, create a service account with no project roles and allow only this repository's Android workflow on main (push or manual) in play-internal to impersonate it. Run once with permission to administer that project. If interrupted, inspect existing resources before resuming the remaining commands. Do not enable billing.
 
 ```bash
 git clone --depth 1 https://github.com/SvenssonWeb/rss-reader.git
@@ -37,8 +39,8 @@ bash rss-reader/scripts/play-identity.sh YOUR_PROJECT_ID
 
 ## Maintenance
 
-CI uses the Android workflow run number plus one as versionCode and 0.1.0-internal.CODE as versionName. Manual runs serialize. Retries reuse the same code. Start a fresh dispatch for each new upload and check Play before retrying a failed commit. Keep the workflow path stable. If the run counter resets, add an offset above the highest released code. Local Gradle defaults stay at 1 / 0.1.0. Do not release the superseded timestamp draft (1797796023).
+CI uses the Android workflow run number plus one as versionCode and 0.1.0-internal.CODE as versionName. Main and manual runs share a queue with up to 100 pending runs. Retries reuse the same code. Start a fresh dispatch for each new upload and check Play before retrying a failed commit. Keep the workflow path stable. If the run counter resets, add an offset above the highest released code. Local Gradle defaults stay at 1 / 0.1.0. Do not release the superseded timestamp draft (1797796023).
 
-With JDK 17, Android SDK 36 and Python 3, run `python3 -B scripts/test_play.py` (mock API only) and `bash gradlew :app:testDebugUnitTest :app:assembleDebug :app:bundleRelease -PinternalVersionCode=123`. On Windows use python and gradlew.bat. Signing uses JDK jarsigner on a separate runner after Gradle. The Python scripts take the paths and environment variables shown in [android.yml](.github/workflows/android.yml). Running play.py with a valid token performs a real release.
+With JDK 17, Android SDK 36 and Python 3, run `python3 -B scripts/test_play.py` (mock API only) and `bash gradlew :app:test :app:assembleDebug :app:bundleRelease -PinternalVersionCode=123`. On Windows use python and gradlew.bat. Signing uses JDK jarsigner on a separate runner after Gradle. The Python scripts take the paths and environment variables shown in [android.yml](.github/workflows/android.yml). Running play.py with a valid token performs a real release.
 
 [Google Play API access](https://developers.google.com/android-publisher/getting_started) · [GitHub Actions billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions)
