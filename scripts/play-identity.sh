@@ -12,7 +12,7 @@ gcloud iam workload-identity-pools providers create-oidc github \
   --project="$project" --location=global --workload-identity-pool=rss-play \
   --issuer-uri=https://token.actions.githubusercontent.com \
   --attribute-mapping='google.subject=assertion.sub,attribute.repository_id=assertion.repository_id' \
-  --attribute-condition="assertion.repository_id == '1503614797' && assertion.workflow_ref == 'SvenssonWeb/rss-reader/.github/workflows/android.yml@refs/heads/main' && assertion.event_name == 'workflow_dispatch' && assertion.environment == 'play-internal'"
+  --attribute-condition="assertion.repository_id == '1503614797' && assertion.workflow_ref == 'SvenssonWeb/rss-reader/.github/workflows/android.yml@refs/heads/main' && assertion.event_name in ['workflow_dispatch','push'] && assertion.environment == 'play-internal'"
 gcloud iam service-accounts add-iam-policy-binding "$account" --project="$project" \
   --role=roles/iam.workloadIdentityUser \
   --member="principalSet://iam.googleapis.com/$pool/attribute.repository_id/1503614797"
