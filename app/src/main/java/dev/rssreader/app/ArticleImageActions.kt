@@ -29,12 +29,15 @@ import org.jsoup.nodes.Entities
 
 internal data class ArticleImage(val url: String, val caption: String)
 
-private enum class ImageDialog { Actions, Caption, Preview }
+internal data class ImageSelection(val image: ArticleImage, val initial: ImageDialog)
+
+internal enum class ImageDialog { Actions, Caption, Preview }
 
 @Composable
-internal fun ArticleImageActions(image: ArticleImage, dismiss: () -> Unit) {
+internal fun ArticleImageActions(selection: ImageSelection, dismiss: () -> Unit) {
     val context = LocalContext.current
-    var dialog by remember(image) { mutableStateOf(ImageDialog.Actions) }
+    val image = selection.image
+    var dialog by remember(selection) { mutableStateOf(selection.initial) }
     AlertDialog(
         onDismissRequest = dismiss,
         title = { Text(if (dialog == ImageDialog.Caption) "Image caption" else "Image") },
