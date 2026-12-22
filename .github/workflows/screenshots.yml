@@ -15,8 +15,6 @@ jobs:
   capture:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    env:
-      ANDROID_AVD_HOME: ${{ runner.temp }}/play-avds
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -54,6 +52,8 @@ jobs:
           sudo udevadm trigger --name-match=kvm
           sudo udevadm settle
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "emulator" "system-images;android-35;google_apis;x86_64"
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/play-avds"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
           mkdir -p "$ANDROID_AVD_HOME"
           echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --force --name play-screenshots --path "$ANDROID_AVD_HOME/play-screenshots.avd" --package "system-images;android-35;google_apis;x86_64" --device pixel_6
           test -f "$ANDROID_AVD_HOME/play-screenshots.avd/config.ini"
