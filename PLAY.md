@@ -10,6 +10,10 @@ For manual checks, bootstrap bundles or a fresh release, open [Actions → Andro
 
 The repository is public. Standard Linux runners are free for public repositories. Gradle dependencies are cached. Distribution artifacts expire after one day and can be downloaded by signed-in readers of this public repo. Only use this for public builds. No signing material is cached or archived. Keep the default included storage limits and stop spending at zero if changing visibility. No billing changes are needed.
 
+## Store listing icon
+
+Upload [assets/icons/play-store-icon.png](assets/icons/play-store-icon.png) in Play Console under **Store presence → Main store listing → App icon**. This 512 × 512 PNG is committed separately from the launcher resources. The internal release workflow does not modify store listing assets. See [icon artwork and regeneration](assets/icons/README.md).
+
 ## One-time setup after review and merge
 
 1. RSS Reader is registered as **se.kriko.rssreader** in Play Console. The Kotlin namespace stays `dev.rssreader.app`. If a bundle has already been uploaded, check the existing upload certificate and highest version code first. Reuse the registered upload key.

@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1094 1094" role="img" aria-labelledby="title description">
+  <title id="title">RSS Reader</title>
+  <desc id="description">A white RSS symbol in front of three overlapping blue reading cards, on a deep navy background.</desc>
+  <!-- Full-bleed master. Apply launcher masks at export, not in this source.
+       All artwork is editable vector geometry; no embedded raster images.
+       Background, foreground/cards and RSS symbol are independently grouped. -->
+  <defs>
+    <linearGradient id="background-gradient" x1="0" y1="0" x2="0.76" y2="0.92">
+      <stop offset="0" stop-color="#15578f"/>
+      <stop offset="0.46" stop-color="#0b376c"/>
+      <stop offset="1" stop-color="#062450"/>
+    </linearGradient>
+    <radialGradient id="background-depth" cx="0.83" cy="0.42" r="0.68">
+      <stop offset="0" stop-color="#00152f" stop-opacity="0.36"/>
+      <stop offset="1" stop-color="#00152f" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="back-card-gradient" x1="0.15" y1="0" x2="0.83" y2="1">
+      <stop offset="0" stop-color="#6fb8ef"/>
+      <stop offset="0.43" stop-color="#397fbd"/>
+      <stop offset="1" stop-color="#174676"/>
+    </linearGradient>
+    <linearGradient id="middle-card-gradient" x1="0.18" y1="0" x2="0.72" y2="1">
+      <stop offset="0" stop-color="#78baf0"/>
+      <stop offset="0.43" stop-color="#63b0ec"/>
+      <stop offset="1" stop-color="#19548c"/>
+    </linearGradient>
+    <linearGradient id="card-edge" x1="0.2" y1="0" x2="0.8" y2="1">
+      <stop stop-color="#c1e6ff" stop-opacity="0.59"/>
+      <stop offset="0.40" stop-color="#b3ddfc" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#528dc6" stop-opacity="0.08"/>
+    </linearGradient>
+    <linearGradient id="front-card-gradient" x1="0.26" y1="0" x2="0.48" y2="1">
+      <stop stop-color="#17578f"/>
+      <stop offset="0.48" stop-color="#0c3769" stop-opacity="0.8"/>
+      <stop offset="0.83" stop-color="#08284f" stop-opacity="0.12"/>
+      <stop offset="1" stop-color="#08284f" stop-opacity="0"/>
+    </linearGradient>
+    <clipPath id="front-card-clip"><path d="M188 483 C188 433 228 393 278 402 L743 469 C830 482 882 536 882 618 V1006 C882 1048 847 1081 803 1081 H259 C218 1081 188 1045 188 1006 Z"/></clipPath>
+    <linearGradient id="rss-gradient" gradientUnits="userSpaceOnUse" x1="200" y1="485" x2="590" y2="1024">
+      <stop stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#e9eef2"/>
+    </linearGradient>
+  </defs>
+
+  <g id="background">
+    <rect width="1094" height="1094" fill="url(#background-gradient)"/>
+    <rect width="1094" height="1094" fill="url(#background-depth)"/>
+  </g>
+
+  <!-- Coordinates follow the original reference, with its outer whitespace removed. -->
+  <g id="foreground" transform="translate(-80 -84)">
+    <g id="cards" stroke-linejoin="round">
+      <path id="back-card" fill="url(#back-card-gradient)" stroke="url(#card-edge)" stroke-width="2.5"
+        d="M359 297 C359 252 393 219 436 227 L955 303 C1017 312 1055 352 1055 410
+           V770 C1055 818 1020 853 974 853 H440 C395 853 359 817 359 772 Z"/>
+      <path id="middle-card" fill="url(#middle-card-gradient)" stroke="url(#card-edge)" stroke-width="2.5"
+        d="M267 382 C267 340 297 304 341 311 L868 387 C929 396 968 440 968 496
+           V866 C968 915 936 951 883 952 H351 C305 952 267 915 267 869 Z"/>
+      <g id="front-card-underlay" clip-path="url(#front-card-clip)">
+        <rect x="80" y="84" width="1094" height="1094" fill="url(#background-gradient)"/>
+        <rect x="80" y="84" width="1094" height="1094" fill="url(#background-depth)"/>
+      </g>
+      <path id="front-card" fill="url(#front-card-gradient)"
+        d="M188 483 C188 433 228 393 278 402 L743 469 C830 482 882 536 882 618
+           V1006 C882 1048 847 1081 803 1081 H259 C218 1081 188 1045 188 1006 Z"/>
+    </g>
+
+    <g id="rss-symbol" fill="url(#rss-gradient)">
+      <path id="outer-wave"
+        d="M224 483
+           C508 490 737 718 747 1002
+           Q748 1024 727 1024 H654
+           Q634 1024 633 1004
+           C626 783 444 603 224 597
+           Q204 596 204 577 V503
+           Q204 483 224 483 Z"/>
+      <path id="inner-wave"
+        d="M224 682
+           C395 689 534 831 541 1003
+           Q542 1024 521 1024 H448
+           Q428 1024 427 1004
+           C421 891 335 802 224 795
+           Q204 794 204 775 V702
+           Q204 682 224 682 Z"/>
+      <circle id="rss-dot" cx="270" cy="950" r="74"/>
+    </g>
+  </g>
+</svg>
