@@ -131,6 +131,12 @@ def configure():
     ])
     # The adb shell transports this XML to the app's private directory, not the release build.
     adb("shell", "-T", f"run-as {PACKAGE} sh -c 'cat > shared_prefs/reading.xml'", input=ET.tostring(preferences, encoding="utf-8", xml_declaration=True))
+    # Populate the normal feed cache before launch, so the list starts with all feeds
+    # rather than jumping as concurrent network refreshes complete.
+    adb("shell", "run-as", PACKAGE, "mkdir", "-p", "files/feeds")
+    for feed_id, _, _, _ in FEEDS:
+        adb("shell", "-T", f"run-as {PACKAGE} sh -c 'cat > files/feeds/{feed_id}.xml'",
+            input=Handler.payloads["/" + feed_id + ".xml"])
     adb("shell", "am", "start", "-W", "-n", ACTIVITY)
 
 
@@ -189,6 +195,11 @@ def main():
     try:
         wait_boot()
         configure()
+        find("Refresh")
+        # Return to the top even if the device restored a list position.
+        time.sleep(2)
+        adb("shell", "input", "swipe", "500", "350", "500", "1600", "350")
+        time.sleep(1)
         screenshot("01-article-list", TITLE)
         tap(TITLE)
         screenshot("02-article-reader", "Keep unread")
