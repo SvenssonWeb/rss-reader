@@ -5,7 +5,6 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
-import android.os.Build
 import android.os.Environment
 import android.webkit.URLUtil
 import android.webkit.WebView
@@ -55,9 +54,6 @@ internal fun ArticleImageActions(selection: ImageSelection, dismiss: () -> Unit)
                     ImageActionRow("Copy image URL") {
                         context.getSystemService(ClipboardManager::class.java)
                             .setPrimaryClip(ClipData.newPlainText("Image URL", image.url))
-                        if (Build.VERSION.SDK_INT <= 32) {
-                            Toast.makeText(context, "Image URL copied", Toast.LENGTH_SHORT).show()
-                        }
                         dismiss()
                     }
                 }
@@ -100,11 +96,7 @@ private fun saveImage(context: Context, url: String) {
     val request = DownloadManager.Request(Uri.parse(url))
         .setTitle(filename)
         .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-    if (Build.VERSION.SDK_INT >= 29) {
-        request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, filename)
-    } else {
-        request.setDestinationInExternalFilesDir(context, Environment.DIRECTORY_DOWNLOADS, filename)
-    }
+        .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, filename)
     val message = try {
         context.getSystemService(DownloadManager::class.java).enqueue(request)
         "Image download started"
