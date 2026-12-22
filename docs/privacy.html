@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>RSS Reader – Privacy policy (draft)</title>
+  <style>
+    :root { color-scheme: light dark; font-family: system-ui, sans-serif; line-height: 1.65; }
+    body { margin: 0 auto; max-width: 46rem; padding: 2rem 1.25rem 4rem; }
+    h1, h2 { line-height: 1.25; } h2 { margin-top: 2rem; }
+    .draft { border: 1px solid currentColor; padding: 0.75rem 1rem; border-radius: 0.5rem; }
+    a { overflow-wrap: anywhere; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>RSS Reader privacy policy</h1>
+    <p class="draft"><strong>Draft – not for use as the Play Store policy yet.</strong> The developer's identity and private contact channel must be confirmed before publication.</p>
+    <p>This policy describes RSS Reader for Android (package <code>se.kriko.rssreader</code>), maintained through the <a href="https://github.com/SvenssonWeb/rss-reader">RSS Reader project</a>.</p>
+    <h2>Information stored on your device</h2>
+    <p>RSS Reader stores your feed subscriptions, feed URLs and folder names, read/unread state, reading and appearance preferences, and cached feed content in the app on your Android device. It uses this information to display and update your feeds and remember your reading preferences. Registration and a developer-operated account are not required.</p>
+    <p>RSS Reader does not currently have a developer-operated synchronization server, analytics SDK, crash-reporting SDK or advertising SDK. The developer does not receive your subscription list or reading history through a developer-operated service.</p>
+    <h2>Connections to feed providers and websites</h2>
+    <p>RSS Reader connects directly to feed providers, including its initial example subscriptions, to retrieve feeds. It also retrieves images and, when you request article reading or original-page viewing, article webpages and their resources. These connections may convey your IP address, user-agent and other standard network request information, as well as requested URLs. A URL may contain information in its query parameters. The recipients can infer which resources were requested and may keep their own access logs.</p>
+    <p>The original-page viewer displays third-party websites using Android WebView. Those websites can run their own scripts, use cookies or local storage, and load additional resources, including advertisements or tracking resources. Their information handling is subject to their own privacy policies. Simplified reading mode processes article text on the device and may still retrieve external images. Opening links in an external browser is governed by that browser and the destination site.</p>
+    <h2>Downloads, clipboard and backup</h2>
+    <p>If you choose to save an article image, Android's download service retrieves it and stores it on the device. If you choose to copy an image URL, it is placed on the Android clipboard. Android's system backup and restoration may include eligible app files and preferences, depending on your device and account settings. These system services are managed by Android or your device provider, not a synchronization service operated by RSS Reader.</p>
+    <h2>Security and retention</h2>
+    <p>RSS Reader requests HTTPS for feed retrieval, article reading and its original-page viewer. Local subscriptions, preferences and cached content may remain on your device until removed or until you clear app storage. You can remove individual subscriptions in the app, clear app storage in Android settings, or uninstall the app. Images saved separately in Downloads may remain after uninstall and can be removed using your device's file manager. Device backups and third-party website logs have separate retention and deletion arrangements.</p>
+    <h2>Contact</h2>
+    <p>For questions or requests concerning this privacy policy, contact the developer at [approved privacy contact]. Please do not publish personal information in public GitHub issues.</p>
+    <h2>Changes to this policy</h2>
+    <p>If app features or information handling change, this policy and the Google Play data safety declarations should be updated to reflect those changes before the relevant release.</p>
+  </main>
+</body>
+</html>
