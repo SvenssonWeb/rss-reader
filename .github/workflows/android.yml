@@ -58,6 +58,11 @@ jobs:
           code=$((GITHUB_RUN_NUMBER + 1))
           echo "code=$code" >> "$GITHUB_OUTPUT"
           bash gradlew --no-daemon -PinternalVersionCode="$code" :app:test :app:assembleDebug :app:bundleRelease
+      - name: Verify R8 mapping and report release bundle size
+        run: |
+          python3 scripts/bundle_size.py app/build/outputs/bundle/release/app-release.aab \
+            --mapping app/build/outputs/mapping/release/mapping.txt | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: steps.version.outputs.mode == 'bundle' || steps.version.outputs.mode == 'internal'
         with:
