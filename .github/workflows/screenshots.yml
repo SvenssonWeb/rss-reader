@@ -15,6 +15,8 @@ jobs:
   capture:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      ANDROID_AVD_HOME: ${{ runner.temp }}/play-avds
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -52,14 +54,22 @@ jobs:
           sudo udevadm trigger --name-match=kvm
           sudo udevadm settle
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "emulator" "system-images;android-35;google_apis;x86_64"
-          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --force --name play-screenshots --package "system-images;android-35;google_apis;x86_64" --device pixel_6
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --force --name play-screenshots --path "$ANDROID_AVD_HOME/play-screenshots.avd" --package "system-images;android-35;google_apis;x86_64" --device pixel_6
+          test -f "$ANDROID_AVD_HOME/play-screenshots.avd/config.ini"
+          # Explicit descriptor avoids differences in how the SDK tools resolve the home directory.
+          printf "avd.ini.encoding=UTF-8\npath=%s\ntarget=android-35\n" "$ANDROID_AVD_HOME/play-screenshots.avd" > "$ANDROID_AVD_HOME/play-screenshots.ini"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx play-screenshots
           /usr/bin/python3 -c 'from PIL import Image' || sudo apt-get install -y python3-pil
       - name: Capture actual app screens
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
           adb start-server
           "$ANDROID_HOME/emulator/emulator" -avd play-screenshots -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -camera-back none -camera-front none > emulator.log 2>&1 &
+          emulator_pid=$!
           trap 'adb emu kill || true; tail -n 80 emulator.log' EXIT
+          sleep 5
+          kill -0 "$emulator_pid"
           /usr/bin/python3 -u scripts/play-screenshots.py
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
