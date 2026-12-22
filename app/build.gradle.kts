@@ -5,17 +5,25 @@ plugins {
 
 android {
     namespace = "dev.rssreader.app"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "se.kriko.rssreader"
-        minSdk = 26
-        targetSdk = 36
+        minSdk = 33
+        targetSdk = 37
         val buildNumber = providers.gradleProperty("internalVersionCode").orNull?.toInt()
         require(buildNumber == null || buildNumber in 2..2_100_000_000)
         versionCode = buildNumber ?: 1
         versionName = buildNumber?.let { "0.1.0-internal.$it" } ?: "0.1.0"
     }
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+        }
+    }
+
     buildFeatures {
         compose = true
     }
