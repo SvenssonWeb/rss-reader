@@ -56,8 +56,10 @@ jobs:
           /usr/bin/python3 -c 'from PIL import Image' || sudo apt-get install -y python3-pil
       - name: Capture actual app screens
         run: |
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          adb start-server
           "$ANDROID_HOME/emulator/emulator" -avd play-screenshots -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -camera-back none -camera-front none > emulator.log 2>&1 &
-          trap 'adb emu kill || true' EXIT
+          trap 'adb emu kill || true; tail -n 80 emulator.log' EXIT
           /usr/bin/python3 -u scripts/play-screenshots.py
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
