@@ -16,6 +16,14 @@ android {
         versionCode = buildNumber ?: 1
         versionName = buildNumber?.let { "0.1.0-internal.$it" } ?: "0.1.0"
     }
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+        }
+    }
+
     buildFeatures {
         compose = true
     }
