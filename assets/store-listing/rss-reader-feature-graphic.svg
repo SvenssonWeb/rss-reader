@@ -1,0 +1,103 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="500" viewBox="0 0 1024 500" role="img" aria-labelledby="title description">
+  <title id="title">RSS Reader — Your feeds. Your pace.</title>
+  <desc id="description">Blue layered reading cards on a deep navy gradient, with a white and pale blue headline.</desc>
+  <defs>
+    <!-- Palette derived from the RSS Reader icon master. -->
+    <linearGradient id="background" x1="0" y1="0" x2="0.76" y2="0.92">
+      <stop stop-color="#15578f"/>
+      <stop offset=".46" stop-color="#0b376c"/>
+      <stop offset="1" stop-color="#062450"/>
+    </linearGradient>
+    <radialGradient id="glow" cx=".77" cy=".35" r=".61">
+      <stop stop-color="#287dba" stop-opacity=".36"/>
+      <stop offset="1" stop-color="#15578f" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="back" x1=".15" y1="0" x2=".83" y2="1">
+      <stop stop-color="#6fb8ef"/>
+      <stop offset=".43" stop-color="#397fbd"/>
+      <stop offset="1" stop-color="#174676"/>
+    </linearGradient>
+    <linearGradient id="middle" x1=".18" y1="0" x2=".72" y2="1">
+      <stop stop-color="#78baf0"/>
+      <stop offset=".43" stop-color="#63b0ec"/>
+      <stop offset="1" stop-color="#19548c"/>
+    </linearGradient>
+    <linearGradient id="front" x1=".14" y1="0" x2=".72" y2="1">
+      <stop stop-color="#1b588c"/>
+      <stop offset=".55" stop-color="#103b70"/>
+      <stop offset="1" stop-color="#092b57"/>
+    </linearGradient>
+    <linearGradient id="card-edge" x1=".2" y1="0" x2=".8" y2="1">
+      <stop stop-color="#d8eeff" stop-opacity=".7"/>
+      <stop offset=".6" stop-color="#b3ddfc" stop-opacity=".16"/>
+      <stop offset="1" stop-color="#528dc6" stop-opacity=".1"/>
+    </linearGradient>
+    <linearGradient id="thumbnail" x1="0" y1="0" x2=".85" y2="1">
+      <stop stop-color="#7ac2f2"/>
+      <stop offset=".62" stop-color="#3b8dcc"/>
+      <stop offset="1" stop-color="#276aa6"/>
+    </linearGradient>
+    <linearGradient id="headline" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#dfebf7"/>
+    </linearGradient>
+    <clipPath id="thumbnail-clip">
+      <rect x="22" y="67" width="250" height="94" rx="14"/>
+    </clipPath>
+    <filter id="card-shadow" x="-.24" y="-.3" width="1.6" height="1.8">
+      <feGaussianBlur stdDeviation="13"/>
+    </filter>
+  </defs>
+
+  <g id="background-layer">
+    <rect width="1024" height="500" fill="url(#background)"/>
+    <rect width="1024" height="500" fill="url(#glow)"/>
+  </g>
+
+  <!-- Abstract layered reading pages: a visual extension of the launcher icon,
+       not an artificial product screenshot or enlarged copy of the icon. -->
+  <g id="reading-cards">
+    <g transform="translate(698 56) skewY(8)">
+      <rect x="4" y="13" width="237" height="264" rx="31" fill="#001b3e" opacity=".29" filter="url(#card-shadow)"/>
+      <rect width="237" height="264" rx="31" fill="url(#back)" stroke="url(#card-edge)" stroke-width="1.2"/>
+      <rect x="25" y="34" width="125" height="8" rx="4" fill="#d6edff" opacity=".70"/>
+      <rect x="25" y="53" width="167" height="5" rx="2.5" fill="#d6edff" opacity=".32"/>
+    </g>
+    <g transform="translate(633 94) skewY(8)">
+      <rect x="5" y="12" width="260" height="258" rx="32" fill="#001b3e" opacity=".26" filter="url(#card-shadow)"/>
+      <rect width="260" height="258" rx="32" fill="url(#middle)" stroke="url(#card-edge)" stroke-width="1.4"/>
+      <rect x="25" y="33" width="130" height="8" rx="4" fill="#e1f3ff" opacity=".86"/>
+      <rect x="25" y="52" width="180" height="5" rx="2.5" fill="#e1f3ff" opacity=".40"/>
+    </g>
+    <g transform="translate(558 142) skewY(8)">
+      <rect x="5" y="14" width="294" height="242" rx="32" fill="#001a36" opacity=".48" filter="url(#card-shadow)"/>
+      <rect width="294" height="242" rx="32" fill="url(#front)" stroke="url(#card-edge)" stroke-width="1.4"/>
+      <!-- Mini RSS mark and article heading. -->
+      <g transform="translate(24 22)" fill="none" stroke="#f2f8ff" stroke-width="3.3" stroke-linecap="round">
+        <circle cx="3" cy="21" r="2.5" fill="#f2f8ff" stroke="none"/>
+        <path d="M3 11 A10 10 0 0 1 13 21 M3 2 A19 19 0 0 1 22 21"/>
+      </g>
+      <rect x="58" y="25" width="158" height="7.5" rx="3.75" fill="#eaf4ff"/>
+      <rect x="58" y="41" width="112" height="5" rx="2.5" fill="#91c5ea" opacity=".80"/>
+      <!-- A media tile, abstracted like an editorial thumbnail. -->
+      <g clip-path="url(#thumbnail-clip)">
+        <rect x="22" y="67" width="250" height="94" fill="url(#thumbnail)"/>
+        <circle cx="216" cy="92" r="14" fill="#d1efff" opacity=".88"/>
+        <path d="M22 150 C68 103 104 100 149 140 S219 120 272 110 V161 H22Z" fill="#b3ddfc" opacity=".75"/>
+        <path d="M22 156 C65 126 116 122 163 151 S226 136 272 128 V161 H22Z" fill="#1e6099" opacity=".83"/>
+      </g>
+      <g fill="#d5e9f9">
+        <rect x="22" y="179" width="218" height="7" rx="3.5" opacity=".93"/>
+        <rect x="22" y="195" width="242" height="5" rx="2.5" opacity=".49"/>
+        <rect x="22" y="208" width="181" height="5" rx="2.5" opacity=".39"/>
+      </g>
+    </g>
+  </g>
+
+  <g id="headline-copy" font-family="Inter, 'Noto Sans', sans-serif">
+    <text x="74" y="206" fill="url(#headline)" font-size="59" font-weight="700" letter-spacing="-2.6">Your feeds.</text>
+    <text x="74" y="276" fill="#a8d7f8" font-size="59" font-weight="700" letter-spacing="-2.6">Your pace.</text>
+    <text x="77" y="330" fill="#d7e8f7" font-size="21" font-weight="400" letter-spacing="-.15">RSS and Atom, in one place.</text>
+  </g>
+</svg>
