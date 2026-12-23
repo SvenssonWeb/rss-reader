@@ -1,0 +1,88 @@
+name: Play Store screenshots
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/screenshots.yml'
+      - 'scripts/play-screenshots.py'
+      - 'docs/play-screenshots.md'
+
+permissions:
+  contents: read
+
+jobs:
+  capture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - name: Build temporary screenshot-only debug APK
+        run: |
+          # Allow the emulator to reach only the runner's loopback fixture server.
+          # This overlay is generated in CI; it is not part of any release APK.
+          mkdir -p app/src/debug/res/xml
+          test ! -e app/src/debug/AndroidManifest.xml
+          cat > app/src/debug/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <application android:networkSecurityConfig="@xml/screenshot_network_security" />
+          </manifest>
+          EOF
+          cat > app/src/debug/res/xml/screenshot_network_security.xml <<'EOF'
+          <network-security-config>
+            <base-config cleartextTrafficPermitted="false" />
+            <domain-config cleartextTrafficPermitted="true">
+              <domain>127.0.0.1</domain>
+            </domain-config>
+          </network-security-config>
+          EOF
+          bash gradlew --no-daemon :app:assembleDebug
+      - name: Prepare emulator
+        run: |
+          test -c /dev/kvm
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo udevadm settle
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "emulator" "system-images;android-35;google_apis;x86_64"
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/play-avds"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --force --name play-screenshots --path "$ANDROID_AVD_HOME/play-screenshots.avd" --package "system-images;android-35;google_apis;x86_64" --device pixel_6
+          test -f "$ANDROID_AVD_HOME/play-screenshots.avd/config.ini"
+          # Explicit descriptor avoids differences in how the SDK tools resolve the home directory.
+          printf "avd.ini.encoding=UTF-8\npath=%s\ntarget=android-35\n" "$ANDROID_AVD_HOME/play-screenshots.avd" > "$ANDROID_AVD_HOME/play-screenshots.ini"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx play-screenshots
+          /usr/bin/python3 -c 'from PIL import Image' || sudo apt-get install -y python3-pil
+      - name: Capture actual app screens
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          adb start-server
+          "$ANDROID_HOME/emulator/emulator" -avd play-screenshots -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -camera-back none -camera-front none > emulator.log 2>&1 &
+          emulator_pid=$!
+          trap 'adb emu kill || true; tail -n 80 emulator.log' EXIT
+          sleep 5
+          kill -0 "$emulator_pid"
+          /usr/bin/python3 -u scripts/play-screenshots.py
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: play-phone-screenshots
+          path: screenshots/*.png
+          if-no-files-found: error
+          retention-days: 30
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: failure()
+        with:
+          name: screenshot-diagnostics
+          path: |
+            emulator.log
+            screenshot-diagnostics/
+          if-no-files-found: ignore
+          retention-days: 7
