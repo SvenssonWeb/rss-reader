@@ -158,7 +158,8 @@ private fun ReaderApp(
     val pages = session.mapNotNull { id -> articles.firstOrNull { it.id == id } }
     val active = selected
 
-    val preferences = LocalContext.current.getSharedPreferences("reading", Context.MODE_PRIVATE)
+    val context = LocalContext.current
+    val preferences = context.getSharedPreferences("reading", Context.MODE_PRIVATE)
     var appearance by remember { mutableStateOf(Appearance.load(preferences.all)) }
     var showAppearance by rememberSaveable { mutableStateOf(false) }
     if (showAppearance) {
@@ -227,6 +228,11 @@ private fun ReaderApp(
                                 }, shape = RectangleShape) { Text("Add feed") }
                                 TextButton(onClick = { showAppearance = true }, shape = RectangleShape) {
                                     Text("Appearance")
+                                }
+                                TextButton(onClick = {
+                                    openBrowser(context, "https://svenssonweb.github.io/rss-reader/privacy.html")
+                                }, shape = RectangleShape) {
+                                    Text("Privacy policy")
                                 }
                                 FeedDrawerRow(
                                     name = ALL,
