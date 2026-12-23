@@ -1,4 +1,7 @@
+import io
+import json
 import unittest
+from urllib.error import HTTPError
 from unittest.mock import patch
 
 import play
@@ -22,7 +25,48 @@ class PublishTest(unittest.TestCase):
             play.publish("test.aab", 123)
         self.assertEqual([c[0][0] for c in send.call_args_list], ["POST", "GET", "POST", "PUT", "GET", "POST"])
         self.assertEqual(send.call_args_list[3][0][1:], (play.EDITS + "/42/tracks/internal", track))
-        self.assertEqual(send.call_args_list[-1][0][1], play.EDITS + "/42:commit")
+        self.assertEqual(send.call_args_list[-1][0][1], play.EDITS + "/42:commit?changesInReviewBehavior=ERROR_IF_IN_REVIEW")
+
+    @patch("play.Path.read_bytes", return_value=b"bundle")
+    @patch("play.request")
+    def test_active_review_discards_edit_without_retrying(self, send, read):
+        track = {"track": "internal", "releases": [
+            {"status": "completed", "versionCodes": ["123"], "name": "build",
+             "releaseNotes": [{"language": "en-US", "text": "Changes"}]}]}
+        send.side_effect = [{"id": "42"}, {}, {"versionCode": 123}, {}, track,
+                            play.ActiveReviewError("Active review"), {}]
+        with patch("release_notes.generate", return_value=("build", "Changes")):
+            with self.assertRaises(play.ActiveReviewError):
+                play.publish("test.aab", 123)
+        self.assertEqual([c[0][0] for c in send.call_args_list],
+                         ["POST", "GET", "POST", "PUT", "GET", "POST", "DELETE"])
+        self.assertEqual(send.call_args_list[-2][0][1],
+                         play.EDITS + "/42:commit?changesInReviewBehavior=ERROR_IF_IN_REVIEW")
+        send.assert_called_with("DELETE", play.EDITS + "/42")
+
+    @patch.dict("play.os.environ", {"PLAY_TOKEN": "test-token"})
+    @patch("play.urlopen")
+    def test_commit_conflict_returns_specific_error(self, urlopen):
+        path = play.EDITS + "/42:commit?changesInReviewBehavior=ERROR_IF_IN_REVIEW"
+        body = {"error": {"code": 400, "status": "FAILED_PRECONDITION", "details": [
+            {"@type": "type.googleapis.com/google.rpc.ErrorInfo",
+             "reason": "CHANGES_ALREADY_IN_REVIEW", "domain": "googleapis.com"}]}}
+        urlopen.side_effect = HTTPError(play.HOST + path, 400, "Bad Request", {},
+                                         io.BytesIO(json.dumps(body).encode()))
+        with self.assertRaisesRegex(play.ActiveReviewError, "Play upload blocked by an active review"):
+            play.request("POST", path)
+        self.assertEqual(urlopen.call_args.args[0].full_url, play.HOST + path)
+
+    @patch.dict("play.os.environ", {"PLAY_TOKEN": "test-token"})
+    @patch("play.urlopen")
+    def test_other_commit_errors_are_not_review_conflicts(self, urlopen):
+        path = play.EDITS + "/42:commit" + play.COMMIT_QUERY
+        for status, body in [(400, b"not json"), (400, b'{"error":{"details":[]}}'), (403, b"{}")]:
+            with self.subTest(status=status, body=body):
+                urlopen.side_effect = HTTPError(play.HOST + path, status, "Error", {}, io.BytesIO(body))
+                with self.assertRaises(RuntimeError) as caught:
+                    play.request("POST", path)
+                self.assertNotIsInstance(caught.exception, play.ActiveReviewError)
 
     @patch("play.Path.read_bytes", return_value=b"bundle")
     @patch("play.request")
