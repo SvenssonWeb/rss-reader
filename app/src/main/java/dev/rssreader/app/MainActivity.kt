@@ -205,7 +205,10 @@ private fun ReaderApp(
         scope.launch { drawer.close() }
     }
 
-    BackHandler(active != null && !drawer.isOpen) { selected = null }
+    // At the list with the drawer open, let Android handle Back normally.
+    BackHandler(active != null || !drawer.isOpen) {
+        if (active != null) selected = null else scope.launch { drawer.open() }
+    }
     Surface(Modifier.fillMaxSize()) {
         BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()) {
             val wide = maxWidth >= 720.dp
@@ -232,8 +235,8 @@ private fun ReaderApp(
                     drawerState = drawer,
                     gesturesEnabled = active == null || drawer.isOpen,
                     drawerContent = {
+                        // The stateful sheet consumes Back to close the drawer.
                         ModalDrawerSheet(
-                            drawerState = drawer,
                             drawerShape = RectangleShape,
                             windowInsets = WindowInsets(0, 0, 0, 0),
                         ) {
@@ -378,6 +381,7 @@ private fun ReaderApp(
                     }
                 }
             }
+            BackHandler(imagePreview != null) { imagePreview = null }
             imagePreview?.let { preview ->
                 ArticleImagePeek(
                     url = preview.second,
