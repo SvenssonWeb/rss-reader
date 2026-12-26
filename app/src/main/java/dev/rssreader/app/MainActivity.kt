@@ -95,6 +95,9 @@ class MainActivity : ComponentActivity() {
 internal fun selectedSubscription(feeds: List<FeedSource>, id: String?) =
     feeds.firstOrNull { it.id == id } ?: feeds.firstOrNull()
 
+internal fun restoredFolders(saved: Any?, folders: Set<String>): Set<String> =
+    (saved as? Set<*>)?.filterIsInstance<String>()?.intersect(folders).orEmpty()
+
 @Composable
 private fun ReaderApp(
     repository: FeedRepository,
@@ -107,7 +110,7 @@ private fun ReaderApp(
 ) {
     val context = LocalContext.current
     val preferences = context.getSharedPreferences("reading", Context.MODE_PRIVATE)
-    var feedId by remember { mutableStateOf(preferences.getString("selected_feed", null)) }
+    var feedId by remember { mutableStateOf(preferences.all["selected_feed"] as? String) }
     val feed = selectedSubscription(subscriptions, feedId)
     LaunchedEffect(feed?.id) {
         feedId = feed?.id
@@ -118,13 +121,28 @@ private fun ReaderApp(
     var sessionNumber by rememberSaveable { mutableIntStateOf(0) }
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
     var keepUnread by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
-    var expandedCategories by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    val categories = subscriptions.groupBy { it.category }
+    var expandedCategories by remember {
+        mutableStateOf(restoredFolders(preferences.all["expanded_folders"], categories.keys))
+    }
+    LaunchedEffect(categories.keys, expandedCategories) {
+        val valid = expandedCategories.intersect(categories.keys)
+        expandedCategories = valid
+        preferences.edit().putStringSet("expanded_folders", valid).apply()
+    }
     var showAddFeed by rememberSaveable { mutableStateOf(false) }
     var addingFeed by remember { mutableStateOf(false) }
     var addFeedError by remember { mutableStateOf<String?>(null) }
     var managingFeedId by rememberSaveable { mutableStateOf<String?>(null) }
     var imagePreview by remember { mutableStateOf<Pair<String, String>?>(null) }
-    val drawer = rememberDrawerState(DrawerValue.Closed)
+    val drawer = rememberDrawerState(
+        if (preferences.all["drawer_open"] == true) DrawerValue.Open else DrawerValue.Closed,
+    )
+    LaunchedEffect(drawer) {
+        snapshotFlow { drawer.currentValue }.collect { value ->
+            preferences.edit().putBoolean("drawer_open", value == DrawerValue.Open).apply()
+        }
+    }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     var articlesByFeed by remember { mutableStateOf<Map<String, List<Article>>>(emptyMap()) }
@@ -152,7 +170,6 @@ private fun ReaderApp(
         }.awaitAll()
         refreshing = false
     }
-    val categories = subscriptions.groupBy { it.category }
     val subscriptionsById = subscriptions.associateBy { it.id }
     val source = articlesByFeed[feed?.id].orEmpty().sortedByDescending { it.published }
     val sourceName = feed?.name ?: "No subscriptions"
@@ -244,9 +261,8 @@ private fun ReaderApp(
                                         selected = false,
                                         expanded = expanded,
                                         onClick = {
-                                            expandedCategories = ArrayList(
-                                                if (expanded) expandedCategories - category else expandedCategories + category,
-                                            )
+                                            expandedCategories = if (expanded) expandedCategories - category
+                                            else expandedCategories + category
                                         },
                                     )
                                     if (expanded) {
@@ -393,7 +409,7 @@ private fun ReaderApp(
                                 val (subscription, articles) = repository.subscribe(url, destination)
                                 onSubscriptionsChanged(subscriptions + subscription)
                                 articlesByFeed = articlesByFeed + (subscription.id to articles)
-                                expandedCategories = ArrayList((expandedCategories + destination).distinct())
+                                expandedCategories = expandedCategories + destination
                                 showAddFeed = false
                                 selectFeed(subscription.id)
                             } catch (error: CancellationException) {
@@ -419,7 +435,7 @@ private fun ReaderApp(
                 onSubscriptionsChanged(subscriptions.map {
                     if (it.id == subscription.id) it.copy(category = folder) else it
                 })
-                expandedCategories = ArrayList((expandedCategories + folder).distinct())
+                expandedCategories = expandedCategories + folder
                 managingFeedId = null
             },
             onUnsubscribe = {
