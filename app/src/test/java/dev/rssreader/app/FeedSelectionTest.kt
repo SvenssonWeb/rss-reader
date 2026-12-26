@@ -5,6 +5,15 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class FeedSelectionTest {
+    @Test
+    fun restoreOnlyExistingExpandedFolders() {
+        val folders = setOf("Tech", "News", "Comics")
+        assertEquals(emptySet<String>(), restoredFolders(null, folders))
+        assertEquals(emptySet<String>(), restoredFolders("News", folders))
+        assertEquals(setOf("Tech", "Comics"), restoredFolders(setOf("Tech", "Old", "Comics", 1), folders))
+        assertEquals(setOf("Comics"), restoredFolders(setOf("Comics"), folders))
+    }
+
     private val first = FeedSource("z", "Z", "News", "https://example.org/z")
     private val second = FeedSource("a", "A", "Tech", "https://example.org/a")
 
