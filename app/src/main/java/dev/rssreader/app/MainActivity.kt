@@ -32,6 +32,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import kotlin.math.roundToInt
@@ -90,9 +92,8 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private const val ALL = "All articles"
-private fun folderSource(folder: String) = "folder:$folder"
-private fun feedSource(id: String) = "feed:$id"
+internal fun selectedSubscription(feeds: List<FeedSource>, id: String?) =
+    feeds.firstOrNull { it.id == id } ?: feeds.firstOrNull()
 
 @Composable
 private fun ReaderApp(
@@ -104,13 +105,19 @@ private fun ReaderApp(
     readingFeeds: Set<String>,
     setReadingMode: (String, Boolean) -> Unit,
 ) {
-    var feed by rememberSaveable { mutableStateOf(ALL) }
+    val context = LocalContext.current
+    val preferences = context.getSharedPreferences("reading", Context.MODE_PRIVATE)
+    var feedId by remember { mutableStateOf(preferences.getString("selected_feed", null)) }
+    val feed = selectedSubscription(subscriptions, feedId)
+    LaunchedEffect(feed?.id) {
+        feedId = feed?.id
+        preferences.edit().putString("selected_feed", feed?.id).apply()
+    }
     var unreadOnly by rememberSaveable { mutableStateOf(true) }
     var session by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     var sessionNumber by rememberSaveable { mutableIntStateOf(0) }
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
     var keepUnread by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
-    var confirmMarkAll by rememberSaveable { mutableStateOf(false) }
     var expandedCategories by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     var showAddFeed by rememberSaveable { mutableStateOf(false) }
     var addingFeed by remember { mutableStateOf(false) }
@@ -147,19 +154,12 @@ private fun ReaderApp(
     }
     val categories = subscriptions.groupBy { it.category }
     val subscriptionsById = subscriptions.associateBy { it.id }
-    val articles = articlesByFeed.filterKeys { it in subscriptionsById }.values.flatten().sortedByDescending { it.published }
-    val source = articles.filter { matchesSource(it.feedId, feed, subscriptionsById) }
-    val sourceName = when {
-        feed.startsWith("folder:") -> feed.substringAfter(':')
-        feed.startsWith("feed:") -> subscriptionsById[feed.substringAfter(':')]?.name ?: ALL
-        else -> ALL
-    }
+    val source = articlesByFeed[feed?.id].orEmpty().sortedByDescending { it.published }
+    val sourceName = feed?.name ?: "No subscriptions"
     val visible = source.filter { !unreadOnly || it.id !in read }
-    val pages = session.mapNotNull { id -> articles.firstOrNull { it.id == id } }
+    val pages = session.mapNotNull { id -> source.firstOrNull { it.id == id } }
     val active = selected
 
-    val context = LocalContext.current
-    val preferences = context.getSharedPreferences("reading", Context.MODE_PRIVATE)
     var appearance by remember { mutableStateOf(Appearance.load(preferences.all)) }
     var showAppearance by rememberSaveable { mutableStateOf(false) }
     if (showAppearance) {
@@ -177,9 +177,11 @@ private fun ReaderApp(
         setRead(read + article.id)
     }
 
-    fun selectSource(name: String) {
-        if (feed != name) {
-            feed = name
+    fun selectFeed(id: String?) {
+        if (feed?.id != id) {
+            feedId = id
+            session = arrayListOf()
+            keepUnread = arrayListOf()
             selected = null
             scope.launch { listState.scrollToItem(0) }
         }
@@ -219,8 +221,8 @@ private fun ReaderApp(
                             windowInsets = WindowInsets(0, 0, 0, 0),
                         ) {
                             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
-                                fun unreadCount(source: String) =
-                                    articles.count { matchesSource(it.feedId, source, subscriptionsById) && it.id !in read }
+                                fun unreadCount(item: FeedSource) =
+                                    articlesByFeed[item.id].orEmpty().count { it.id !in read }
 
                                 TextButton(onClick = {
                                     addFeedError = null
@@ -234,22 +236,14 @@ private fun ReaderApp(
                                 }, shape = RectangleShape) {
                                     Text("Privacy policy")
                                 }
-                                FeedDrawerRow(
-                                    name = ALL,
-                                    unreadCount = unreadCount(ALL),
-                                    selected = feed == ALL,
-                                    onClick = { selectSource(ALL) },
-                                )
                                 categories.forEach { (category, feeds) ->
                                     val expanded = category in expandedCategories
-                                    val folder = folderSource(category)
                                     FeedDrawerRow(
                                         name = category,
-                                        unreadCount = unreadCount(folder),
-                                        selected = feed == folder,
-                                        onClick = { selectSource(folder) },
+                                        unreadCount = feeds.sumOf(::unreadCount),
+                                        selected = false,
                                         expanded = expanded,
-                                        onToggle = {
+                                        onClick = {
                                             expandedCategories = ArrayList(
                                                 if (expanded) expandedCategories - category else expandedCategories + category,
                                             )
@@ -257,13 +251,12 @@ private fun ReaderApp(
                                     )
                                     if (expanded) {
                                         feeds.forEach { subscription ->
-                                            val item = feedSource(subscription.id)
                                             FeedDrawerRow(
                                                 name = subscription.name,
-                                                unreadCount = unreadCount(item),
-                                                selected = feed == item,
+                                                unreadCount = unreadCount(subscription),
+                                                selected = feed?.id == subscription.id,
                                                 nested = true,
-                                                onClick = { selectSource(item) },
+                                                onClick = { selectFeed(subscription.id) },
                                                 onLongClick = { managingFeedId = subscription.id },
                                             )
                                         }
@@ -277,8 +270,7 @@ private fun ReaderApp(
                         if (wide || active == null) {
                             Column(Modifier.weight(if (wide) 0.42f else 1f).fillMaxHeight()) {
                                 if (refreshing) LinearProgressIndicator(Modifier.fillMaxWidth())
-                                val sourceErrors = errors.filter { matchesSource(it, feed, subscriptionsById) }
-                                    .mapNotNull { subscriptionsById[it]?.name }
+                                val sourceErrors = listOfNotNull(feed?.takeIf { it.id in errors }?.name)
                                 if (sourceErrors.isNotEmpty()) {
                                     Text(
                                         "Couldn’t refresh ${sourceErrors.joinToString()}",
@@ -287,7 +279,10 @@ private fun ReaderApp(
                                         style = MaterialTheme.typography.bodySmall,
                                     )
                                 }
-                                if (visible.isEmpty() && !refreshing && sourceErrors.isEmpty()) {
+                                if (feed == null) {
+                                    Text("No subscriptions", Modifier.padding(20.dp))
+                                    TextButton(onClick = { addFeedError = null; showAddFeed = true }) { Text("Add feed") }
+                                } else if (visible.isEmpty() && !refreshing && sourceErrors.isEmpty()) {
                                     Text(if (unreadOnly) "No unread articles" else "No articles", Modifier.padding(20.dp))
                                 }
                                 LazyColumn(Modifier.weight(1f), state = listState) {
@@ -331,8 +326,7 @@ private fun ReaderApp(
                                 TextButton(
                                     enabled = source.any { it.id !in read },
                                     onClick = {
-                                        if (feed == ALL) confirmMarkAll = true
-                                        else setRead(read + source.map { it.id })
+                                        setRead(read + source.map { it.id })
                                     },
                                 ) { Text("Mark all read") }
                             }
@@ -378,14 +372,9 @@ private fun ReaderApp(
         }
     }
     if (showAddFeed) {
-        val initialFolder = when {
-            feed.startsWith("folder:") -> feed.substringAfter(':')
-            feed.startsWith("feed:") -> subscriptionsById[feed.substringAfter(':')]?.category
-            else -> null
-        }
         AddFeedDialog(
             folders = categories.keys.toList(),
-            initialFolder = initialFolder,
+            initialFolder = feed?.category,
             adding = addingFeed,
             error = addFeedError,
             onDismiss = { showAddFeed = false },
@@ -406,7 +395,7 @@ private fun ReaderApp(
                                 articlesByFeed = articlesByFeed + (subscription.id to articles)
                                 expandedCategories = ArrayList((expandedCategories + destination).distinct())
                                 showAddFeed = false
-                                selectSource(feedSource(subscription.id))
+                                selectFeed(subscription.id)
                             } catch (error: CancellationException) {
                                 throw error
                             } catch (_: Exception) {
@@ -431,34 +420,15 @@ private fun ReaderApp(
                     if (it.id == subscription.id) it.copy(category = folder) else it
                 })
                 expandedCategories = ArrayList((expandedCategories + folder).distinct())
-                if (feed == folderSource(subscription.category) && categories[subscription.category]?.size == 1) {
-                    selectSource(folderSource(folder))
-                }
                 managingFeedId = null
             },
             onUnsubscribe = {
-                onSubscriptionsChanged(subscriptions.filterNot { it.id == subscription.id })
+                val remaining = subscriptions.filterNot { it.id == subscription.id }
+                onSubscriptionsChanged(remaining)
                 articlesByFeed = articlesByFeed - subscription.id
                 errors = errors - subscription.id
-                if (feed == feedSource(subscription.id) ||
-                    (feed == folderSource(subscription.category) && categories[subscription.category]?.size == 1)
-                ) selectSource(ALL)
+                if (feed?.id == subscription.id) selectFeed(remaining.firstOrNull()?.id)
                 managingFeedId = null
-            },
-        )
-    }
-    if (confirmMarkAll) {
-        AlertDialog(
-            onDismissRequest = { confirmMarkAll = false },
-            title = { Text("Mark all articles read?") },
-            confirmButton = {
-                TextButton(onClick = {
-                    setRead(read + articles.map { it.id })
-                    confirmMarkAll = false
-                }) { Text("Mark all read") }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmMarkAll = false }) { Text("Cancel") }
             },
         )
     }
@@ -473,7 +443,6 @@ private fun FeedDrawerRow(
     onLongClick: (() -> Unit)? = null,
     nested: Boolean = false,
     expanded: Boolean? = null,
-    onToggle: (() -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val background = when {
@@ -482,27 +451,26 @@ private fun FeedDrawerRow(
         nested -> colors.onSurface.copy(alpha = 0.07f)
         else -> Color.Transparent
     }
-    Row(Modifier.fillMaxWidth().background(background), verticalAlignment = Alignment.CenterVertically) {
-        Row(
-            Modifier.weight(1f).heightIn(min = 48.dp)
-                .combinedClickable(
-                    onClick = onClick,
-                    role = Role.Button,
-                    onLongClick = onLongClick,
-                    onLongClickLabel = if (onLongClick != null) "Manage $name" else null,
-                )
-                .padding(start = if (nested) 28.dp else 16.dp, end = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(name, Modifier.weight(1f), fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
-            Text(unreadCount.toString(), style = MaterialTheme.typography.labelMedium)
-        }
-        if (onToggle != null && expanded != null) {
-            val action = if (expanded) "Collapse" else "Expand"
-            Box(
-                Modifier.size(48.dp).clickable(onClickLabel = "$action $name", role = Role.Button, onClick = onToggle),
-                contentAlignment = Alignment.Center,
-            ) { Text(if (expanded) "▾" else "▸") }
+    Row(
+        Modifier.fillMaxWidth().background(background).heightIn(min = 48.dp)
+            .semantics {
+                if (expanded != null) stateDescription = if (expanded) "Expanded" else "Collapsed"
+            }
+            .combinedClickable(
+                onClick = onClick,
+                role = Role.Button,
+                onLongClick = onLongClick,
+                onLongClickLabel = if (onLongClick != null) "Manage $name" else null,
+            )
+            .padding(start = if (nested) 28.dp else 16.dp, end = if (nested) 16.dp else 0.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(name, Modifier.weight(1f), fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
+        Text(unreadCount.toString(), style = MaterialTheme.typography.labelMedium)
+        if (expanded != null) {
+            Box(Modifier.size(48.dp).clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
+                Text(if (expanded) "▾" else "▸")
+            }
         }
     }
     HorizontalDivider()
@@ -635,10 +603,6 @@ private fun ArticleReader(
         }
     }
 }
-
-private fun matchesSource(feedId: String, source: String, subscriptions: Map<String, FeedSource>): Boolean =
-    source == ALL || source == feedSource(feedId) ||
-        subscriptions[feedId]?.let { source == folderSource(it.category) } == true
 
 @Composable
 private fun ArticleBody(article: Article, content: String, appearance: Appearance, modifier: Modifier = Modifier) {
