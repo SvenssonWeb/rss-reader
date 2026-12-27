@@ -1,0 +1,130 @@
+package dev.rssreader.app
+
+import android.content.Context
+import android.content.SharedPreferences
+import androidx.room.*
+import java.io.IOException
+import java.time.Instant
+import kotlinx.coroutines.flow.Flow
+
+@Entity(tableName = "subscriptions", primaryKeys = ["id"])
+internal data class Subscription(val position: Int, @Embedded val feed: FeedSource)
+
+// A read ID may predate the oldest article in the last XML snapshot.
+@Entity(tableName = "read_articles")
+internal data class ReadArticle(@PrimaryKey val articleId: String)
+
+@Entity(tableName = "imports")
+internal data class CompletedImport(@PrimaryKey val name: String = "preferences-v1")
+
+internal data class FeedCount(val feedId: String, val unread: Int)
+internal data class ArticleState(@Embedded val article: Article, val isRead: Boolean)
+
+internal class PublicationDates {
+    @TypeConverter fun encode(date: Instant?): Long? = date?.toEpochMilli()
+    @TypeConverter fun decode(value: Long?): Instant? = value?.let(Instant::ofEpochMilli)
+}
+
+@Dao
+internal abstract class ReaderDao {
+    @Query("SELECT * FROM subscriptions ORDER BY position")
+    abstract fun subscriptions(): List<Subscription>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM imports WHERE name = 'preferences-v1')")
+    abstract fun imported(): Boolean
+
+    @Insert abstract fun finishImport(marker: CompletedImport)
+    @Insert abstract fun insertSubscriptions(rows: List<Subscription>)
+    @Upsert abstract fun storeArticles(rows: List<Article>)
+    @Insert(onConflict = OnConflictStrategy.IGNORE) abstract fun markRead(rows: List<ReadArticle>)
+    @Query("DELETE FROM read_articles WHERE articleId = :id") abstract fun markUnread(id: String)
+
+    // Keep HTML out of the list cursor, including when a read flag changes.
+    @Query("""SELECT a.id, a.feedId, a.feed, a.published, a.title, a.snippet, '' AS html,
+        a.url, a.author, a.discussionUrl, a.thumbnailUrl, a.previewUrl, r.articleId IS NOT NULL AS isRead
+        FROM articles a LEFT JOIN read_articles r ON a.id = r.articleId
+        WHERE a.feedId = :feedId ORDER BY a.published DESC, a.rowid ASC""")
+    abstract fun history(feedId: String): Flow<List<ArticleState>>
+
+    // A feed may contain a single entry larger than Android's cursor window.
+    @Query("SELECT substr(html, :start, 200000) FROM articles WHERE id = :id")
+    abstract fun bodyPart(id: String, start: Int): String?
+
+    @Transaction
+    open fun body(id: String): String = buildString {
+        var start = 1
+        while (true) {
+            val part = bodyPart(id, start) ?: break
+            append(part)
+            if (part.length < 200000) break
+            start += 200000
+        }
+    }
+
+    @Query("""SELECT a.feedId, COUNT(*) AS unread
+        FROM articles a LEFT JOIN read_articles r ON a.id = r.articleId
+        WHERE r.articleId IS NULL GROUP BY a.feedId""")
+    abstract fun unreadCounts(): Flow<List<FeedCount>>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM subscriptions WHERE id = :feedId)")
+    abstract fun subscribed(feedId: String): Boolean
+
+    @Transaction
+    open fun refresh(feedId: String, articles: List<Article>) {
+        // A slow response must not recreate history after unsubscribe.
+        if (subscribed(feedId)) storeArticles(articles)
+    }
+
+    @Query("DELETE FROM subscriptions") abstract fun clearSubscriptions()
+    @Query("DELETE FROM articles WHERE feedId NOT IN (SELECT id FROM subscriptions)")
+    abstract fun removeUnsubscribedHistory()
+
+    @Transaction
+    open fun replaceSubscriptions(feeds: List<FeedSource>, initial: List<Article>) {
+        clearSubscriptions()
+        insertSubscriptions(feeds.mapIndexed { index, feed -> Subscription(index, feed) })
+        removeUnsubscribedHistory()
+        storeArticles(initial)
+    }
+
+    @Transaction
+    open fun initialize(
+        prefs: SharedPreferences,
+        repository: FeedRepository,
+        skipBrokenCaches: Boolean = false,
+    ): List<FeedSource> {
+        if (!imported()) {
+            val saved = prefs.getString("subscriptions", null)
+            val feeds = if (saved != null) legacyFeeds(saved)
+                else starterFeeds + legacyFeeds(prefs.getString("custom_feeds", null) ?: "[]")
+            replaceSubscriptions(feeds, emptyList())
+            for (feed in feeds) {
+                val articles = try {
+                    repository.legacyCache(feed)
+                } catch (error: IOException) {
+                    if (!skipBrokenCaches) throw error
+                    continue
+                }
+                storeArticles(articles)
+            }
+            markRead(prefs.getStringSet("read", emptySet()).orEmpty().map(::ReadArticle))
+            finishImport(CompletedImport())
+        }
+        return subscriptions().map { it.feed }
+    }
+}
+
+@Database(entities = [Subscription::class, Article::class, ReadArticle::class, CompletedImport::class], version = 1)
+@TypeConverters(PublicationDates::class)
+internal abstract class ReaderDatabase : RoomDatabase() {
+    abstract fun reader(): ReaderDao
+
+    companion object {
+        @Volatile private var instance: ReaderDatabase? = null
+
+        fun get(context: Context): ReaderDatabase = instance ?: synchronized(this) {
+            instance ?: Room.databaseBuilder(context.applicationContext, ReaderDatabase::class.java, "reader.db")
+                .build().also { instance = it }
+        }
+    }
+}

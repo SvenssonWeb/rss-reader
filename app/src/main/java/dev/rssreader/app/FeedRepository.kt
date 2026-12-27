@@ -19,7 +19,10 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.UUID
 import org.json.JSONArray
-import org.json.JSONObject
+import androidx.room.Embedded
+import androidx.room.Entity
+import androidx.room.Index
+import androidx.room.PrimaryKey
 
 internal data class FeedSource(val id: String, val name: String, val category: String, val url: String)
 
@@ -30,20 +33,13 @@ internal val starterFeeds = listOf(
     FeedSource("xkcd", "xkcd", "Comics", "https://xkcd.com/rss.xml"),
 )
 
-internal fun customFeedsFromJson(value: String?): List<FeedSource> =
-    runCatching {
-        val saved = JSONArray(value ?: "[]")
-        List(saved.length()) { index ->
-            val item = saved.getJSONObject(index)
-            FeedSource(item.getString("id"), item.getString("name"), item.getString("category"), item.getString("url"))
-        }
-    }.getOrDefault(emptyList())
-
-internal fun List<FeedSource>.toSubscriptionJson(): String = JSONArray().apply {
-    for (feed in this@toSubscriptionJson) {
-        put(JSONObject().put("id", feed.id).put("name", feed.name).put("category", feed.category).put("url", feed.url))
+internal fun legacyFeeds(value: String): List<FeedSource> {
+    val saved = JSONArray(value)
+    return List(saved.length()) { index ->
+        val item = saved.getJSONObject(index)
+        FeedSource(item.getString("id"), item.getString("name"), item.getString("category"), item.getString("url"))
     }
-}.toString()
+}
 
 internal fun normalizeFeedUrl(input: String): String? {
     val trimmed = input.trim().substringBefore('#')
@@ -55,8 +51,9 @@ internal fun normalizeFeedUrl(input: String): String? {
     return "https://$authority${uri.rawPath.ifEmpty { "/" }}$query"
 }
 
+@Entity(tableName = "articles", indices = [Index("feedId")])
 internal data class Article(
-    val id: String,
+    @PrimaryKey val id: String,
     val feedId: String,
     val feed: String,
     val published: Instant?,
@@ -66,7 +63,7 @@ internal data class Article(
     val url: String?,
     val author: String?,
     val discussionUrl: String?,
-    val listImage: ArticleListImage?,
+    @Embedded val listImage: ArticleListImage?,
 ) {
     val date: String get() = published?.let { dateFormat.format(it.atZone(ZoneId.systemDefault())) }.orEmpty()
 }
@@ -78,13 +75,19 @@ private val rssDateFormats = listOf(
 )
 
 internal class FeedRepository(private val directory: File) {
-    suspend fun cached(feed: FeedSource): List<Article> = withContext(Dispatchers.IO) {
-        runCatching { parse(feed, parseFeedXml(cache(feed).readFully(), feed.url)) }.getOrDefault(emptyList())
+    fun legacyCache(feed: FeedSource): List<Article> {
+        val file = AtomicFile(File(directory, "${feed.id}.xml"))
+        val bytes = try {
+            file.readFully()
+        } catch (_: java.io.FileNotFoundException) {
+            return emptyList()
+        }
+        return parse(feed, parseFeedXml(bytes, feed.url))
     }
 
     suspend fun refresh(feed: FeedSource): List<Article> = withContext(Dispatchers.IO) {
         val bytes = download(feed.url)
-        parse(feed, parseFeedXml(bytes, feed.url)).also { save(feed, bytes) }
+        parse(feed, parseFeedXml(bytes, feed.url))
     }
 
     suspend fun subscribe(url: String, folder: String): Pair<FeedSource, List<Article>> = withContext(Dispatchers.IO) {
@@ -95,7 +98,6 @@ internal class FeedRepository(private val directory: File) {
             .ifBlank { URI(url).host }
         val feed = FeedSource(UUID.randomUUID().toString(), name, folder, url)
         val articles = parse(feed, root)
-        save(feed, bytes)
         feed to articles
     }
 
@@ -122,20 +124,6 @@ internal class FeedRepository(private val directory: File) {
             connection.disconnect()
         }
     }
-
-    private fun save(feed: FeedSource, bytes: ByteArray) {
-        val file = cache(feed)
-        val output = file.startWrite()
-        try {
-            output.write(bytes)
-            file.finishWrite(output)
-        } catch (error: IOException) {
-            file.failWrite(output)
-            throw error
-        }
-    }
-
-    private fun cache(feed: FeedSource) = AtomicFile(File(directory, "${feed.id}.xml"))
 
     private fun parseFeedXml(bytes: ByteArray, url: String): Element {
         val document = bytes.inputStream().use { Jsoup.parse(it, null, url, Parser.xmlParser()) }
