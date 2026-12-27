@@ -13,6 +13,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
+import androidx.lifecycle.ViewModel
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -45,10 +47,25 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.withContext
 import org.jsoup.nodes.Entities
 import java.io.File
 
+// Serialize short storage operations across activity recreation. Network I/O stays independent.
+private val storage = Dispatchers.IO.limitedParallelism(1)
+private val writes = CoroutineScope(SupervisorJob() + storage)
+
+// Keep potentially long paging sessions across rotation without putting them in a Bundle.
+internal class ReadingSession : ViewModel() {
+    var ids by mutableStateOf<List<String>>(emptyList())
+    var kept by mutableStateOf<Set<String>>(emptySet())
+}
+
 class MainActivity : ComponentActivity() {
+    private val session by viewModels<ReadingSession>()
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -56,30 +73,51 @@ class MainActivity : ComponentActivity() {
         val repository = FeedRepository(File(filesDir, "feeds"))
         setContent {
             MaterialTheme(colorScheme = lightColorScheme(primary = Color(0xFF315E56))) {
-                var read by remember {
-                    mutableStateOf(preferences.getStringSet("read", emptySet()).orEmpty().toSet())
-                }
                 var readingFeeds by remember {
                     mutableStateOf(preferences.getStringSet("reading_mode_feeds", emptySet()).orEmpty().toSet())
                 }
-                var subscriptions by remember {
-                    val saved = preferences.getString("subscriptions", null)
-                    mutableStateOf(
-                        if (saved != null) customFeedsFromJson(saved)
-                        else starterFeeds + customFeedsFromJson(preferences.getString("custom_feeds", null)),
-                    )
+                var subscriptions by remember { mutableStateOf<List<FeedSource>?>(null) }
+                var failed by remember { mutableStateOf(false) }
+                var cacheFailure by remember { mutableStateOf(false) }
+                var skipBrokenCaches by remember { mutableStateOf(false) }
+                val dao = remember { ReaderDatabase.get(applicationContext).reader() }
+                LaunchedEffect(failed) {
+                    if (!failed) {
+                        try {
+                            subscriptions = withContext(storage) {
+                                dao.initialize(preferences, repository, skipBrokenCaches)
+                            }
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (error: Exception) {
+                            cacheFailure = error is java.io.IOException
+                            failed = true
+                        }
+                    }
                 }
-                ReaderApp(
+                val loaded = subscriptions
+                if (loaded == null) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        if (failed) {
+                            Column {
+                                Text("Couldn’t open your library. Your original data is still on this device.")
+                                TextButton(onClick = { failed = false }) { Text("Retry") }
+                                if (cacheFailure) {
+                                    TextButton(onClick = { skipBrokenCaches = true; failed = false }) {
+                                        Text("Skip unreadable feed caches and refresh")
+                                    }
+                                }
+                            }
+                        } else CircularProgressIndicator()
+                    }
+                } else ReaderApp(
+                    readingSession = session,
                     repository = repository,
-                    subscriptions = subscriptions,
-                    onSubscriptionsChanged = { updated ->
-                        subscriptions = updated
-                        preferences.edit().putString("subscriptions", updated.toSubscriptionJson()).apply()
-                    },
-                    read = read,
-                    setRead = { updated ->
-                        read = updated
-                        preferences.edit().putStringSet("read", updated).apply()
+                    dao = dao,
+                    subscriptions = loaded,
+                    onSubscriptionsChanged = { feeds, initial ->
+                        withContext(storage) { dao.replaceSubscriptions(feeds, initial) }
+                        subscriptions = feeds
                     },
                     readingFeeds = readingFeeds,
                     setReadingMode = { feedId, enabled ->
@@ -100,11 +138,11 @@ internal fun restoredFolders(saved: Any?, folders: Set<String>): Set<String> =
 
 @Composable
 private fun ReaderApp(
+    readingSession: ReadingSession,
     repository: FeedRepository,
     subscriptions: List<FeedSource>,
-    onSubscriptionsChanged: (List<FeedSource>) -> Unit,
-    read: Set<String>,
-    setRead: (Set<String>) -> Unit,
+    dao: ReaderDao,
+    onSubscriptionsChanged: suspend (List<FeedSource>, List<Article>) -> Unit,
     readingFeeds: Set<String>,
     setReadingMode: (String, Boolean) -> Unit,
 ) {
@@ -117,10 +155,10 @@ private fun ReaderApp(
         preferences.edit().putString("selected_feed", feed?.id).apply()
     }
     var unreadOnly by rememberSaveable { mutableStateOf(true) }
-    var session by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    val session = readingSession.ids
     var sessionNumber by rememberSaveable { mutableIntStateOf(0) }
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
-    var keepUnread by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    val keepUnread = readingSession.kept
     val categories = subscriptions.groupBy { it.category }
     var expandedCategories by remember {
         mutableStateOf(restoredFolders(preferences.all["expanded_folders"], categories.keys))
@@ -145,22 +183,31 @@ private fun ReaderApp(
     }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
-    var articlesByFeed by remember { mutableStateOf<Map<String, List<Article>>>(emptyMap()) }
+    val counts by remember(dao) { dao.unreadCounts() }.collectAsState(emptyList())
+    val unreadByFeed = counts.associate { it.feedId to it.unread }
+    val app = context.applicationContext
+    fun saveReadState(action: ReaderDao.() -> Unit) {
+        writes.launch {
+            try {
+                dao.action()
+            } catch (_: android.database.SQLException) {
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(app, "Couldn’t save read status", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
     var errors by remember { mutableStateOf<Set<String>>(emptySet()) }
     var refreshRequest by remember { mutableIntStateOf(0) }
     var refreshing by remember { mutableStateOf(true) }
     LaunchedEffect(repository, refreshRequest) {
         refreshing = true
-        if (refreshRequest == 0) {
-            val cached = subscriptions.associate { it.id to repository.cached(it) }
-            articlesByFeed = cached + articlesByFeed
-        }
         errors = emptySet()
         subscriptions.map { subscription ->
             async {
                 try {
                     val updated = repository.refresh(subscription)
-                    articlesByFeed = articlesByFeed + (subscription.id to updated)
+                    withContext(storage) { dao.refresh(subscription.id, updated) }
                 } catch (error: CancellationException) {
                     throw error
                 } catch (_: Exception) {
@@ -171,10 +218,19 @@ private fun ReaderApp(
         refreshing = false
     }
     val subscriptionsById = subscriptions.associateBy { it.id }
-    val source = articlesByFeed[feed?.id].orEmpty().sortedByDescending { it.published }
+    val history = key(feed?.id) {
+        val id = feed?.id
+        if (id == null) emptyList() else remember(dao, id) { dao.history(id) }.collectAsState(emptyList()).value
+    }
+    val source = remember(history) { history.map { it.article } }
+    val read = remember(history) { history.filter { it.isRead }.mapTo(hashSetOf()) { it.article.id } }
     val sourceName = feed?.name ?: "No subscriptions"
     val visible = source.filter { !unreadOnly || it.id !in read }
-    val pages = session.mapNotNull { id -> source.firstOrNull { it.id == id } }
+    val pages = remember(session, source, selected) {
+        val byId = source.associateBy { it.id }
+        if (session.isEmpty()) listOfNotNull(selected?.let(byId::get))
+        else session.mapNotNull(byId::get)
+    }
     val active = selected
 
     var appearance by remember { mutableStateOf(Appearance.load(preferences.all)) }
@@ -187,18 +243,18 @@ private fun ReaderApp(
     }
 
     fun open(article: Article) {
-        session = ArrayList(visible.map { it.id })
+        readingSession.ids = visible.map { it.id }
         sessionNumber++
-        keepUnread = arrayListOf()
+        readingSession.kept = emptySet()
         selected = article.id
-        setRead(read + article.id)
+        saveReadState { markRead(listOf(ReadArticle(article.id))) }
     }
 
     fun selectFeed(id: String?) {
         if (feed?.id != id) {
             feedId = id
-            session = arrayListOf()
-            keepUnread = arrayListOf()
+            readingSession.ids = emptyList()
+            readingSession.kept = emptySet()
             selected = null
             scope.launch { listState.scrollToItem(0) }
         }
@@ -242,7 +298,7 @@ private fun ReaderApp(
                         ) {
                             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
                                 fun unreadCount(item: FeedSource) =
-                                    articlesByFeed[item.id].orEmpty().count { it.id !in read }
+                                    unreadByFeed[item.id] ?: 0
 
                                 TextButton(onClick = {
                                     addFeedError = null
@@ -336,7 +392,10 @@ private fun ReaderApp(
                                                 )
                                             }
                                             TextButton(onClick = {
-                                                setRead(if (article.id in read) read - article.id else read + article.id)
+                                                saveReadState {
+                                                    if (article.id in read) markUnread(article.id)
+                                                    else markRead(listOf(ReadArticle(article.id)))
+                                                }
                                             }) { Text(if (article.id in read) "Unread" else "Read") }
                                         }
                                         HorizontalDivider()
@@ -345,7 +404,7 @@ private fun ReaderApp(
                                 TextButton(
                                     enabled = source.any { it.id !in read },
                                     onClick = {
-                                        setRead(read + source.map { it.id })
+                                        saveReadState { markRead(source.map { ReadArticle(it.id) }) }
                                     },
                                 ) { Text("Mark all read") }
                             }
@@ -354,6 +413,7 @@ private fun ReaderApp(
                         if (active != null && pages.isNotEmpty()) {
                             key(sessionNumber) {
                                 ArticleReader(
+                                    dao = dao,
                                     appearance = appearance,
                                     onAppearance = { showAppearance = true },
                                     readingFeeds = readingFeeds,
@@ -364,11 +424,11 @@ private fun ReaderApp(
                                     onClose = { selected = null },
                                     onPage = { id ->
                                         selected = id
-                                        if (id !in keepUnread && id !in read) setRead(read + id)
+                                        if (id !in keepUnread && id !in read) saveReadState { markRead(listOf(ReadArticle(id))) }
                                     },
                                     onKeepUnread = { id ->
-                                        keepUnread = ArrayList(keepUnread + id)
-                                        setRead(read - id)
+                                        readingSession.kept = keepUnread + id
+                                        saveReadState { markUnread(id) }
                                     },
                                     keepUnread = keepUnread,
                                 )
@@ -411,8 +471,7 @@ private fun ReaderApp(
                             try {
                                 val destination = categories.keys.firstOrNull { it.equals(folder, ignoreCase = true) } ?: folder
                                 val (subscription, articles) = repository.subscribe(url, destination)
-                                onSubscriptionsChanged(subscriptions + subscription)
-                                articlesByFeed = articlesByFeed + (subscription.id to articles)
+                                onSubscriptionsChanged(subscriptions + subscription, articles)
                                 expandedCategories = expandedCategories + destination
                                 showAddFeed = false
                                 selectFeed(subscription.id)
@@ -429,6 +488,18 @@ private fun ReaderApp(
             },
         )
     }
+    fun manage(change: suspend () -> Unit) {
+        scope.launch {
+            try {
+                change()
+                managingFeedId = null
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                Toast.makeText(app, "Couldn’t save subscription changes", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
     managingFeedId?.let(subscriptionsById::get)?.let { subscription ->
         FeedManagementDialog(
             subscription = subscription,
@@ -436,19 +507,20 @@ private fun ReaderApp(
             onDismiss = { managingFeedId = null },
             onMove = { destination ->
                 val folder = categories.keys.firstOrNull { it.equals(destination, ignoreCase = true) } ?: destination
-                onSubscriptionsChanged(subscriptions.map {
-                    if (it.id == subscription.id) it.copy(category = folder) else it
-                })
-                expandedCategories = expandedCategories + folder
-                managingFeedId = null
+                manage {
+                    onSubscriptionsChanged(subscriptions.map {
+                        if (it.id == subscription.id) it.copy(category = folder) else it
+                    }, emptyList())
+                    expandedCategories = expandedCategories + folder
+                }
             },
             onUnsubscribe = {
                 val remaining = subscriptions.filterNot { it.id == subscription.id }
-                onSubscriptionsChanged(remaining)
-                articlesByFeed = articlesByFeed - subscription.id
-                errors = errors - subscription.id
-                if (feed?.id == subscription.id) selectFeed(remaining.firstOrNull()?.id)
-                managingFeedId = null
+                manage {
+                    onSubscriptionsChanged(remaining, emptyList())
+                    errors = errors - subscription.id
+                    if (feed?.id == subscription.id) selectFeed(remaining.firstOrNull()?.id)
+                }
             },
         )
     }
@@ -498,6 +570,7 @@ private fun FeedDrawerRow(
 
 @Composable
 private fun ArticleReader(
+    dao: ReaderDao,
     appearance: Appearance,
     onAppearance: () -> Unit,
     readingFeeds: Set<String>,
@@ -508,7 +581,7 @@ private fun ArticleReader(
     onClose: () -> Unit,
     onPage: (String) -> Unit,
     onKeepUnread: (String) -> Unit,
-    keepUnread: List<String>,
+    keepUnread: Set<String>,
 ) {
     val pager = rememberPagerState(initialPage = pages.indexOfFirst { it.id == initialId }.coerceAtLeast(0)) {
         pages.size
@@ -601,8 +674,14 @@ private fun ArticleReader(
             }
             HorizontalPager(state = pager, modifier = Modifier.weight(1f), key = { pages[it].id }) { page ->
                 val item = pages[page]
-                val content = if (item.feedId in readingFeeds || simplified[item.id] == true) extracted[item.id] ?: item.html else item.html
-                ArticleBody(item, content, appearance, Modifier.fillMaxSize())
+                val body by produceState<String?>(null, item.id) {
+                    value = withContext(Dispatchers.IO) { dao.body(item.id) }
+                }
+                val content = if (item.feedId in readingFeeds || simplified[item.id] == true) {
+                    extracted[item.id] ?: body
+                } else body
+                if (content == null) CircularProgressIndicator()
+                else ArticleBody(item, content, appearance, Modifier.fillMaxSize())
             }
         }
         HorizontalDivider()

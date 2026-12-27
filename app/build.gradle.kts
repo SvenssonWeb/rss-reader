@@ -1,6 +1,7 @@
 plugins {
     id("com.android.application") version "9.1.1"
     id("org.jetbrains.kotlin.plugin.compose") version "2.2.10"
+    id("com.google.devtools.ksp") version "2.3.4"
 }
 
 android {
@@ -27,9 +28,17 @@ android {
     buildFeatures {
         compose = true
     }
+    testOptions.unitTests.isIncludeAndroidResources = true
+}
+
+ksp {
+    arg("room.schemaLocation", "$projectDir/schemas")
 }
 
 dependencies {
+    implementation("androidx.room:room-runtime:2.8.4")
+    ksp("androidx.room:room-compiler:2.8.4")
+    testImplementation("org.robolectric:robolectric:4.16.1")
     implementation("androidx.activity:activity-compose:1.10.1")
     implementation(platform("androidx.compose:compose-bom:2025.10.00"))
     implementation("androidx.compose.foundation:foundation")
