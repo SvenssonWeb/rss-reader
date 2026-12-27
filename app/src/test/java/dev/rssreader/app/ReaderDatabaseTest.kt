@@ -3,6 +3,8 @@ package dev.rssreader.app
 import android.content.Context
 import androidx.room.Room
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.*
@@ -62,7 +64,7 @@ class ReaderDatabaseTest {
         dao.refresh(feed.id, emptyList())
         assertTrue(dao.history(feed.id).first().all { it.isRead })
         dao.markUnread(old.article.id)
-        dao.replaceSubscriptions(listOf(feed.copy(category = "Moved")), emptyList())
+        dao.move(feed.id, "Moved")
         db.close()
         open()
         assertEquals("Moved", dao.initialize(prefs, repo).single().category)
@@ -88,6 +90,28 @@ class ReaderDatabaseTest {
         prefs.edit().putString("subscriptions", "[]").putString("custom_feeds", custom).commit()
         assertTrue(dao.initialize(prefs, repo).isEmpty())
         assertTrue(dao.imported())
+    }
+
+    @Test fun changesApplyToCurrentRowsWithoutRestoringDeletedFeeds() {
+        val feeds = dao.initialize(prefs, repo)
+        dao.unsubscribe(feeds[0].id)
+        dao.unsubscribe(feeds[1].id)
+        dao.move(feeds[0].id, "Other")
+        val added = legacyFeeds(custom).single()
+        dao.subscribe(added, emptyList())
+        assertEquals(feeds.drop(2) + added, dao.subscriptions().map { it.feed })
+    }
+
+    @Test fun sameIdRefreshUpdatesAnOpenArticle() = runBlocking {
+        cache("xkcd")
+        dao.initialize(prefs, repo)
+        val article = dao.history("xkcd").first().single().article
+        val updated = withTimeout(10000) {
+            dao.observeBody(article.id).onEach { html ->
+                if (html.contains("Story")) dao.refresh("xkcd", listOf(article.copy(html = "Updated")))
+            }.first { it == "Updated" }
+        }
+        assertEquals("Updated", updated)
     }
 
     @Test fun largeArticleAndReadFlagsStayIndependentAcrossFeeds() = runBlocking {
@@ -137,7 +161,7 @@ class ReaderDatabaseTest {
         cache("custom")
         val feed = dao.initialize(prefs, repo).single()
         val articles = dao.history(feed.id).first().map { it.article }
-        dao.replaceSubscriptions(emptyList(), emptyList())
+        dao.unsubscribe(feed.id)
         dao.refresh(feed.id, articles)
         assertTrue(dao.initialize(prefs, repo).isEmpty())
         assertTrue(dao.history(feed.id).first().isEmpty())

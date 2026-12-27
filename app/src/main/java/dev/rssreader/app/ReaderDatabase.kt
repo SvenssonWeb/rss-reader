@@ -6,6 +6,9 @@ import androidx.room.*
 import java.io.IOException
 import java.time.Instant
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
 
 @Entity(tableName = "subscriptions", primaryKeys = ["id"])
 internal data class Subscription(val position: Int, @Embedded val feed: FeedSource)
@@ -46,6 +49,14 @@ internal abstract class ReaderDao {
         WHERE a.feedId = :feedId ORDER BY a.published DESC, a.rowid ASC""")
     abstract fun history(feedId: String): Flow<List<ArticleState>>
 
+    // Room emits again when the table changes, even for an update to the same ID.
+    @Query("SELECT id FROM articles WHERE id = :id")
+    abstract fun observeArticle(id: String): Flow<String?>
+
+    fun observeBody(id: String): Flow<String> = observeArticle(id).map {
+        withContext(Dispatchers.IO) { body(id) }
+    }
+
     // A feed may contain a single entry larger than Android's cursor window.
     @Query("SELECT substr(html, :start, 200000) FROM articles WHERE id = :id")
     abstract fun bodyPart(id: String, start: Int): String?
@@ -75,15 +86,22 @@ internal abstract class ReaderDao {
         if (subscribed(feedId)) storeArticles(articles)
     }
 
-    @Query("DELETE FROM subscriptions") abstract fun clearSubscriptions()
-    @Query("DELETE FROM articles WHERE feedId NOT IN (SELECT id FROM subscriptions)")
-    abstract fun removeUnsubscribedHistory()
+    @Query("DELETE FROM subscriptions WHERE id = :id") abstract fun deleteSubscription(id: String)
+    @Query("DELETE FROM articles WHERE feedId = :id") abstract fun deleteHistory(id: String)
+    @Query("UPDATE subscriptions SET category = :folder WHERE id = :id")
+    abstract fun move(id: String, folder: String)
 
     @Transaction
-    open fun replaceSubscriptions(feeds: List<FeedSource>, initial: List<Article>) {
-        clearSubscriptions()
-        insertSubscriptions(feeds.mapIndexed { index, feed -> Subscription(index, feed) })
-        removeUnsubscribedHistory()
+    open fun unsubscribe(id: String) {
+        deleteSubscription(id)
+        deleteHistory(id)
+    }
+
+    @Transaction
+    open fun subscribe(feed: FeedSource, initial: List<Article>) {
+        val existing = subscriptions()
+        require(existing.none { normalizeFeedUrl(it.feed.url) == normalizeFeedUrl(feed.url) })
+        insertSubscriptions(listOf(Subscription((existing.lastOrNull()?.position ?: -1) + 1, feed)))
         storeArticles(initial)
     }
 
@@ -97,7 +115,7 @@ internal abstract class ReaderDao {
             val saved = prefs.getString("subscriptions", null)
             val feeds = if (saved != null) legacyFeeds(saved)
                 else starterFeeds + legacyFeeds(prefs.getString("custom_feeds", null) ?: "[]")
-            replaceSubscriptions(feeds, emptyList())
+            insertSubscriptions(feeds.mapIndexed { index, feed -> Subscription(index, feed) })
             for (feed in feeds) {
                 val articles = try {
                     repository.legacyCache(feed)
