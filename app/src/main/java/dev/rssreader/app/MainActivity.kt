@@ -115,9 +115,11 @@ class MainActivity : ComponentActivity() {
                     repository = repository,
                     dao = dao,
                     subscriptions = loaded,
-                    onSubscriptionsChanged = { feeds, initial ->
-                        withContext(storage) { dao.replaceSubscriptions(feeds, initial) }
-                        subscriptions = feeds
+                    onSubscriptionsChanged = { edit ->
+                        subscriptions = withContext(storage) {
+                            dao.edit()
+                            dao.subscriptions().map { it.feed }
+                        }
                     },
                     readingFeeds = readingFeeds,
                     setReadingMode = { feedId, enabled ->
@@ -142,7 +144,7 @@ private fun ReaderApp(
     repository: FeedRepository,
     subscriptions: List<FeedSource>,
     dao: ReaderDao,
-    onSubscriptionsChanged: suspend (List<FeedSource>, List<Article>) -> Unit,
+    onSubscriptionsChanged: suspend (ReaderDao.() -> Unit) -> Unit,
     readingFeeds: Set<String>,
     setReadingMode: (String, Boolean) -> Unit,
 ) {
@@ -471,7 +473,7 @@ private fun ReaderApp(
                             try {
                                 val destination = categories.keys.firstOrNull { it.equals(folder, ignoreCase = true) } ?: folder
                                 val (subscription, articles) = repository.subscribe(url, destination)
-                                onSubscriptionsChanged(subscriptions + subscription, articles)
+                                onSubscriptionsChanged { subscribe(subscription, articles) }
                                 expandedCategories = expandedCategories + destination
                                 showAddFeed = false
                                 selectFeed(subscription.id)
@@ -488,7 +490,10 @@ private fun ReaderApp(
             },
         )
     }
+    var savingSubscription by remember { mutableStateOf(false) }
     fun manage(change: suspend () -> Unit) {
+        if (savingSubscription) return
+        savingSubscription = true
         scope.launch {
             try {
                 change()
@@ -497,6 +502,8 @@ private fun ReaderApp(
                 throw error
             } catch (_: Exception) {
                 Toast.makeText(app, "Couldn’t save subscription changes", Toast.LENGTH_LONG).show()
+            } finally {
+                savingSubscription = false
             }
         }
     }
@@ -504,20 +511,18 @@ private fun ReaderApp(
         FeedManagementDialog(
             subscription = subscription,
             folders = categories.keys.toList(),
-            onDismiss = { managingFeedId = null },
+            onDismiss = { if (!savingSubscription) managingFeedId = null },
             onMove = { destination ->
                 val folder = categories.keys.firstOrNull { it.equals(destination, ignoreCase = true) } ?: destination
                 manage {
-                    onSubscriptionsChanged(subscriptions.map {
-                        if (it.id == subscription.id) it.copy(category = folder) else it
-                    }, emptyList())
+                    onSubscriptionsChanged { move(subscription.id, folder) }
                     expandedCategories = expandedCategories + folder
                 }
             },
             onUnsubscribe = {
                 val remaining = subscriptions.filterNot { it.id == subscription.id }
                 manage {
-                    onSubscriptionsChanged(remaining, emptyList())
+                    onSubscriptionsChanged { unsubscribe(subscription.id) }
                     errors = errors - subscription.id
                     if (feed?.id == subscription.id) selectFeed(remaining.firstOrNull()?.id)
                 }
@@ -674,9 +679,7 @@ private fun ArticleReader(
             }
             HorizontalPager(state = pager, modifier = Modifier.weight(1f), key = { pages[it].id }) { page ->
                 val item = pages[page]
-                val body by produceState<String?>(null, item.id) {
-                    value = withContext(Dispatchers.IO) { dao.body(item.id) }
-                }
+                val body by remember(dao, item.id) { dao.observeBody(item.id) }.collectAsState(null)
                 val content = if (item.feedId in readingFeeds || simplified[item.id] == true) {
                     extracted[item.id] ?: body
                 } else body
