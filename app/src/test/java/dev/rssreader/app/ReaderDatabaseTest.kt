@@ -11,6 +11,7 @@ import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.json.JSONObject
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
@@ -29,6 +30,7 @@ class ReaderDatabaseTest {
 
     @Before fun open() {
         db = Room.databaseBuilder(context, ReaderDatabase::class.java, "test.db")
+            .addMigrations(folderMigration)
             .allowMainThreadQueries().build()
     }
 
@@ -44,6 +46,78 @@ class ReaderDatabaseTest {
             <description><![CDATA[<p>Story</p><img src="https://example.org/image.jpg">]]></description>
             <link>https://example.org/old</link></item></channel></rss>
         """.trimIndent())
+    }
+
+    @Test fun upgradeFromBuild50PreservesOrderHistoryAndReadState() = runBlocking {
+        db.close()
+        val schema = JSONObject(File("schemas/dev.rssreader.app.ReaderDatabase/1.json").readText())
+            .getJSONObject("database").getJSONArray("entities")
+        context.openOrCreateDatabase("test.db", Context.MODE_PRIVATE, null).use { old ->
+            for (i in 0 until schema.length()) {
+                val entity = schema.getJSONObject(i)
+                val table = entity.getString("tableName")
+                fun create(sql: String) = old.execSQL(sql.replace("\${TABLE_NAME}", table))
+                create(entity.getString("createSql"))
+                entity.optJSONArray("indices")?.let { indices ->
+                    for (j in 0 until indices.length()) create(indices.getJSONObject(j).getString("createSql"))
+                }
+            }
+            old.execSQL("INSERT INTO imports VALUES ('preferences-v1')")
+            old.execSQL("INSERT INTO subscriptions VALUES (0,'z','Site','Work','https://z.org'),(3,'a','Blog','Art','https://a.org'),(5,'b','News','Work','https://b.org')")
+            old.execSQL("INSERT INTO articles(id,feedId,feed,title,snippet,html) VALUES ('z:1','z','Site','Title','Intro','Body')")
+            old.execSQL("INSERT INTO read_articles VALUES ('z:1')")
+            old.version = 1
+        }
+        open()
+        assertEquals(listOf("z", "a", "b"), dao.initialize(prefs, repo).map { it.id })
+        assertEquals(listOf("Work", "Art"), dao.folderNames())
+        assertEquals(listOf("z", "b", "a"), dao.library().feeds.map { it.id })
+        assertTrue(dao.history("z").first().single().isRead)
+        assertEquals("Body", dao.body("z:1"))
+    }
+
+    @Test fun renameMoveAndDeletePreserveIdentityAndLateRefreshUsesNewName() = runBlocking {
+        cache("xkcd")
+        val feed = dao.initialize(prefs, repo).single { it.id == "xkcd" }
+        val old = repo.legacyCache(feed)
+        dao.markRead(listOf(ReadArticle(old.single().id)))
+        dao.renameFeed(feed.id, "  Cartoon  ")
+        dao.renameFolder("Comics", "Fun")
+        dao.createFolder("Later")
+        dao.deleteFolder("Fun", "Later")
+        dao.refresh(feed.id, old)
+        db.close()
+        open()
+        assertEquals(feed.copy(category = "Later", name = "Cartoon"), dao.library().feeds.single { it.id == feed.id })
+        val row = dao.history(feed.id).first().single()
+        assertEquals("Cartoon", row.article.feed)
+        assertTrue(row.isRead)
+        assertEquals(old.single().html, dao.body(row.article.id))
+        assertFalse("Fun" in dao.folderNames())
+    }
+
+    @Test fun emptyFoldersSurviveMovesUnsubscribesAndRestart() {
+        dao.initialize(prefs, repo)
+        dao.move("xkcd", "New")
+        dao.unsubscribe("xkcd")
+        dao.createFolder("Empty")
+        dao.renameFolder("Empty", "Renamed")
+        db.close()
+        open()
+        assertTrue(dao.folderNames().containsAll(listOf("New", "Comics", "Renamed")))
+        dao.deleteFolder("Renamed", null)
+        assertFalse("Renamed" in dao.folderNames())
+    }
+
+    @Test fun invalidChangesLeaveLibraryUntouched() {
+        dao.initialize(prefs, repo)
+        val before = dao.library()
+        assertThrows(IllegalArgumentException::class.java) { dao.createFolder(" comics ") }
+        assertThrows(IllegalArgumentException::class.java) { dao.renameFolder("Comics", "GAMING") }
+        assertThrows(IllegalArgumentException::class.java) { dao.renameFeed("xkcd", " ") }
+        assertThrows(IllegalStateException::class.java) { dao.deleteFolder("Comics", null) }
+        assertThrows(IllegalArgumentException::class.java) { dao.deleteFolder("Comics", "Missing") }
+        assertEquals(before, dao.library())
     }
 
     @Test fun importRefreshAndReopenPreserveHistoryAndReadState() = runBlocking {

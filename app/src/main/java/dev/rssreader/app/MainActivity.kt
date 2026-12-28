@@ -76,7 +76,7 @@ class MainActivity : ComponentActivity() {
                 var readingFeeds by remember {
                     mutableStateOf(preferences.getStringSet("reading_mode_feeds", emptySet()).orEmpty().toSet())
                 }
-                var subscriptions by remember { mutableStateOf<List<FeedSource>?>(null) }
+                var library by remember { mutableStateOf<Library?>(null) }
                 var failed by remember { mutableStateOf(false) }
                 var cacheFailure by remember { mutableStateOf(false) }
                 var skipBrokenCaches by remember { mutableStateOf(false) }
@@ -84,8 +84,9 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(failed) {
                     if (!failed) {
                         try {
-                            subscriptions = withContext(storage) {
+                            library = withContext(storage) {
                                 dao.initialize(preferences, repository, skipBrokenCaches)
+                                dao.library()
                             }
                         } catch (error: CancellationException) {
                             throw error
@@ -95,7 +96,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
-                val loaded = subscriptions
+                val loaded = library
                 if (loaded == null) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         if (failed) {
@@ -114,11 +115,12 @@ class MainActivity : ComponentActivity() {
                     readingSession = session,
                     repository = repository,
                     dao = dao,
-                    subscriptions = loaded,
+                    subscriptions = loaded.feeds,
+                    folders = loaded.folders,
                     onSubscriptionsChanged = { edit ->
-                        subscriptions = withContext(storage) {
+                        library = withContext(storage) {
                             dao.edit()
-                            dao.subscriptions().map { it.feed }
+                            dao.library()
                         }
                     },
                     readingFeeds = readingFeeds,
@@ -143,6 +145,7 @@ private fun ReaderApp(
     readingSession: ReadingSession,
     repository: FeedRepository,
     subscriptions: List<FeedSource>,
+    folders: List<String>,
     dao: ReaderDao,
     onSubscriptionsChanged: suspend (ReaderDao.() -> Unit) -> Unit,
     readingFeeds: Set<String>,
@@ -161,7 +164,12 @@ private fun ReaderApp(
     var sessionNumber by rememberSaveable { mutableIntStateOf(0) }
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
     val keepUnread = readingSession.kept
-    val categories = subscriptions.groupBy { it.category }
+    val categories = remember(subscriptions, folders) {
+        val grouped = subscriptions.groupBy { it.category }
+        folders.associateWith { grouped[it].orEmpty() }
+    }
+    var creatingFolder by rememberSaveable { mutableStateOf(false) }
+    var managingFolder by rememberSaveable { mutableStateOf<String?>(null) }
     var expandedCategories by remember {
         mutableStateOf(restoredFolders(preferences.all["expanded_folders"], categories.keys))
     }
@@ -302,10 +310,15 @@ private fun ReaderApp(
                                 fun unreadCount(item: FeedSource) =
                                     unreadByFeed[item.id] ?: 0
 
-                                TextButton(onClick = {
-                                    addFeedError = null
-                                    showAddFeed = true
-                                }, shape = RectangleShape) { Text("Add feed") }
+                                Row {
+                                    TextButton(onClick = {
+                                        addFeedError = null
+                                        showAddFeed = true
+                                    }, shape = RectangleShape) { Text("Add feed") }
+                                    TextButton(onClick = { creatingFolder = true }, shape = RectangleShape) {
+                                        Text("New folder")
+                                    }
+                                }
                                 TextButton(onClick = { showAppearance = true }, shape = RectangleShape) {
                                     Text("Appearance")
                                 }
@@ -321,12 +334,20 @@ private fun ReaderApp(
                                         unreadCount = feeds.sumOf(::unreadCount),
                                         selected = false,
                                         expanded = expanded,
+                                        onLongClick = { managingFolder = category },
                                         onClick = {
                                             expandedCategories = if (expanded) expandedCategories - category
                                             else expandedCategories + category
                                         },
                                     )
                                     if (expanded) {
+                                        if (feeds.isEmpty()) {
+                                            Text(
+                                                "Empty folder",
+                                                Modifier.padding(start = 28.dp, top = 8.dp, bottom = 8.dp),
+                                                style = MaterialTheme.typography.bodySmall,
+                                            )
+                                        }
                                         feeds.forEach { subscription ->
                                             FeedDrawerRow(
                                                 name = subscription.name,
@@ -455,7 +476,7 @@ private fun ReaderApp(
     }
     if (showAddFeed) {
         AddFeedDialog(
-            folders = categories.keys.toList(),
+            folders = folders,
             initialFolder = feed?.category,
             adding = addingFeed,
             error = addFeedError,
@@ -498,6 +519,8 @@ private fun ReaderApp(
             try {
                 change()
                 managingFeedId = null
+                managingFolder = null
+                creatingFolder = false
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
@@ -507,11 +530,45 @@ private fun ReaderApp(
             }
         }
     }
+    val original = managingFolder
+    if (creatingFolder || original in folders) {
+        FolderDialog(
+            original = original,
+            folders = folders,
+            hasFeeds = !categories[original].isNullOrEmpty(),
+            saving = savingSubscription,
+            onDismiss = {
+                if (!savingSubscription) {
+                    creatingFolder = false
+                    managingFolder = null
+                }
+            },
+            onSave = { name ->
+                manage {
+                    onSubscriptionsChanged {
+                        if (original == null) createFolder(name) else renameFolder(original, name)
+                    }
+                    if (original == null) expandedCategories = expandedCategories + name
+                    else if (original in expandedCategories) expandedCategories = expandedCategories - original + name
+                }
+            },
+            onDelete = { destination ->
+                if (original != null) manage {
+                    onSubscriptionsChanged { deleteFolder(original, destination) }
+                    expandedCategories = expandedCategories - original
+                    if (destination != null) expandedCategories = expandedCategories + destination
+                }
+            },
+        )
+    }
     managingFeedId?.let(subscriptionsById::get)?.let { subscription ->
         FeedManagementDialog(
             subscription = subscription,
-            folders = categories.keys.toList(),
+            folders = folders,
             onDismiss = { if (!savingSubscription) managingFeedId = null },
+            onRename = { name ->
+                manage { onSubscriptionsChanged { renameFeed(subscription.id, name) } }
+            },
             onMove = { destination ->
                 val folder = categories.keys.firstOrNull { it.equals(destination, ignoreCase = true) } ?: destination
                 manage {
