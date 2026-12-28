@@ -768,7 +768,7 @@ private fun ArticleBody(article: Article, content: String, appearance: Appearanc
     val context = LocalContext.current
     val markup = remember(content) { articleMarkup(content) }
     var selectedImage by remember(content) { mutableStateOf<ImageSelection?>(null) }
-    var scrollOffset by remember(article, content) { mutableIntStateOf(0) }
+    var scrollOffset by remember(article.id, content) { mutableIntStateOf(0) }
     val html = remember(article, content, appearance.font) {
         val byline = listOfNotNull(article.feed, article.date.ifBlank { null }, article.author)
             .joinToString(" · ")
