@@ -63,7 +63,6 @@ private val writes = CoroutineScope(SupervisorJob() + storage)
 // Keep potentially long paging sessions across rotation without putting them in a Bundle.
 internal class ReadingSession : ViewModel() {
     var opmlPreview by mutableStateOf<Pair<OpmlDocument, OpmlImport>?>(null)
-    var collectionPages by mutableStateOf<List<Article>>(emptyList())
     var ids by mutableStateOf<List<String>>(emptyList())
     var kept by mutableStateOf<Set<String>>(emptySet())
 }
@@ -136,6 +135,13 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+}
+
+internal fun readerPages(session: List<String>, source: List<Article>, selected: String?): List<Article> {
+    if (selected == null) return emptyList()
+    val byId = source.associateBy { it.id }
+    if (selected !in byId) return emptyList()
+    return if (session.isEmpty()) listOfNotNull(byId[selected]) else session.mapNotNull(byId::get)
 }
 
 internal fun selectedSubscription(feeds: List<FeedSource>, id: String?) =
@@ -238,29 +244,27 @@ private fun ReaderApp(
     val subscriptionsById = subscriptions.associateBy { it.id }
     fun toggle(id: String, kind: CollectionKind) {
         saveReadState { toggleMark(id, kind) }
-        if (id == selected && readingSession.collectionPages.any { it.id == id && it.feedId !in subscriptionsById }
-            && marks.count { it.articleId == id } == 1 && ArticleMark(id, kind) in marks) selected = null
     }
-    val history = key(feed?.id, collection) {
+    val loadedHistory = key(feed?.id, collection) {
         val kind = collection
-        if (kind != null) remember(dao, kind) { dao.collection(kind) }.collectAsState(emptyList()).value
+        if (kind != null) remember(dao, kind) { dao.collection(kind) }.collectAsState(null).value
         else {
             val id = feed?.id
-            if (id == null) emptyList() else remember(dao, id) { dao.history(id) }.collectAsState(emptyList()).value
+            if (id == null) emptyList() else remember(dao, id) { dao.history(id) }.collectAsState(null).value
         }
     }
+    val history = loadedHistory.orEmpty()
     val source = remember(history) { history.map { it.article } }
     val read = remember(history) { history.filter { it.isRead }.mapTo(hashSetOf()) { it.article.id } }
     val sourceName = collection?.name ?: feed?.name ?: "No subscriptions"
     val visible = source.filter { collection != null || !unreadOnly || it.id !in read }
-    val pages = if (collection != null && readingSession.collectionPages.isNotEmpty()) {
-        readingSession.collectionPages
-    } else remember(session, source, selected) {
-        val byId = source.associateBy { it.id }
-        if (session.isEmpty()) listOfNotNull(selected?.let(byId::get))
-        else session.mapNotNull(byId::get)
+    val pages = remember(session, source, selected) { readerPages(session, source, selected) }
+    // A collection can shrink while its reader is open, including after process death.
+    val active = selected?.takeIf { id -> pages.any { it.id == id } }
+    LaunchedEffect(loadedHistory != null, active, selected) {
+        if (loadedHistory != null && active == null) selected = null
     }
-    val active = selected
+    val pageIds = remember(pages) { pages.map { it.id } }
 
     var appearance by remember { mutableStateOf(Appearance.load(preferences.all)) }
     var showAppearance by rememberSaveable { mutableStateOf(false) }
@@ -272,7 +276,6 @@ private fun ReaderApp(
     }
 
     fun open(article: Article) {
-        readingSession.collectionPages = if (collection != null) visible else emptyList()
         readingSession.ids = visible.map { it.id }
         sessionNumber++
         readingSession.kept = emptySet()
@@ -283,7 +286,6 @@ private fun ReaderApp(
     fun selectFeed(id: String?, kind: CollectionKind? = null) {
         if (feed?.id != id || collection != kind) {
             collection = kind
-            readingSession.collectionPages = emptyList()
             feedId = id
             readingSession.ids = emptyList()
             readingSession.kept = emptySet()
@@ -468,7 +470,7 @@ private fun ReaderApp(
                         }
                         if (wide) VerticalDivider()
                         if (active != null && pages.isNotEmpty()) {
-                            key(sessionNumber) {
+                            key(sessionNumber, pageIds) {
                                 ArticleReader(
                                     dao = dao,
                                     appearance = appearance,

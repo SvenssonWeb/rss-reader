@@ -81,6 +81,18 @@ class ReaderDatabaseTest {
         assertTrue(dao.marks().first().isEmpty())
     }
 
+    @Test fun collectionPagesDropRemovedItemsAndHandleRestoredSelection() {
+        cache("xkcd")
+        val feed = dao.initialize(prefs, repo).single { it.id == "xkcd" }
+        val story = repo.legacyCache(feed).single()
+        val source = listOf(story)
+        val session = listOf("removed", story.id)
+        assertEquals(source, readerPages(session, source, story.id))
+        assertTrue(readerPages(session, source, "removed").isEmpty())
+        assertTrue(readerPages(emptyList(), source, "removed").isEmpty())
+        assertEquals(source, readerPages(emptyList(), source, story.id))
+    }
+
     private fun checkUpgrade(version: Int) = runBlocking {
         db.close()
         val schema = JSONObject(File("schemas/dev.rssreader.app.ReaderDatabase/$version.json").readText())
