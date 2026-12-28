@@ -16,7 +16,19 @@ import kotlinx.coroutines.Dispatchers
 internal data class Subscription(val position: Int, @Embedded val feed: FeedSource)
 
 @Entity(tableName = "folders")
-internal data class Folder(@PrimaryKey val name: String, val position: Int)
+internal data class Folder(
+    @PrimaryKey val name: String,
+    val position: Int,
+    val parent: String? = null,
+    val leaf: String? = null,
+)
+
+internal val opmlMigration = object : Migration(2, 3) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE folders ADD COLUMN parent TEXT")
+        db.execSQL("ALTER TABLE folders ADD COLUMN leaf TEXT")
+    }
+}
 
 internal data class Library(val folders: List<String>, val feeds: List<FeedSource>)
 
@@ -106,6 +118,28 @@ internal abstract class ReaderDao {
     @Query("SELECT name FROM folders ORDER BY position")
     abstract fun folderNames(): List<String>
 
+    @Query("SELECT * FROM folders ORDER BY position")
+    abstract fun folderRows(): List<Folder>
+
+    @Insert protected abstract fun insertFolders(rows: List<Folder>)
+
+    @Transaction
+    open fun previewOpml(doc: OpmlDocument): OpmlImport =
+        planOpml(doc, folderRows(), subscriptions().map { it.feed })
+
+    @Transaction
+    open fun importOpml(doc: OpmlDocument): OpmlImport {
+        val plan = previewOpml(doc)
+        val next = (subscriptions().lastOrNull()?.position ?: -1) + 1
+        insertFolders(plan.folders)
+        insertSubscriptions(plan.feeds.mapIndexed { index, feed -> Subscription(next + index, feed) })
+        return plan
+    }
+
+    @Transaction
+    open fun exportOpml(): Pair<List<Folder>, List<FeedSource>> =
+        folderRows() to subscriptions().map { it.feed }
+
     @Transaction
     open fun library(): Library {
         val folders = folderNames()
@@ -116,8 +150,8 @@ internal abstract class ReaderDao {
     @Query("INSERT INTO folders(name, position) SELECT :name, COALESCE(MAX(position), -1) + 1 FROM folders")
     protected abstract fun insertFolder(name: String)
 
-    @Query("UPDATE folders SET name = :new WHERE name = :old")
-    protected abstract fun changeFolderName(old: String, new: String): Int
+    @Query("UPDATE folders SET name = :new, parent = :parent, leaf = :leaf WHERE name = :old")
+    protected abstract fun changeFolderName(old: String, new: String, parent: String?, leaf: String?): Int
 
     @Query("UPDATE subscriptions SET category = :destination WHERE category = :source")
     protected abstract fun moveContents(source: String, destination: String)
@@ -145,11 +179,27 @@ internal abstract class ReaderDao {
     }
 
     @Transaction
-    open fun renameFolder(old: String, name: String) {
+    open fun renameFolder(old: String, name: String): Map<String, String> {
+        val changes = mutableMapOf<String, String>()
         val clean = name.trim()
         require(clean.isNotEmpty() && folderNames().none { it != old && it.equals(clean, ignoreCase = true) })
-        check(changeFolderName(old, clean) == 1)
-        moveContents(old, clean)
+        val rows = folderRows()
+        val current = rows.single { it.name == old }
+        val children = rows.groupBy { it.parent }
+        val names = rows.mapTo(mutableSetOf()) { it.name.lowercase() }
+        fun rename(row: Folder, parent: String?, label: String) {
+            val next = if (parent == null) label else "$parent › $label"
+            names.remove(row.name.lowercase())
+            require(names.add(next.lowercase()))
+            check(changeFolderName(row.name, next, parent, label.takeIf { parent != null }) == 1)
+            changes[row.name] = next
+            moveContents(row.name, next)
+            children[row.name].orEmpty().forEach { rename(it, next, checkNotNull(it.leaf)) }
+        }
+        val label = current.parent?.let { clean.removePrefix("$it › ").trim() } ?: clean
+        require(label.isNotBlank())
+        rename(current, current.parent, label)
+        return changes
     }
 
     @Transaction
@@ -159,6 +209,10 @@ internal abstract class ReaderDao {
             moveContents(name, destination)
         }
         check(removeEmptyFolder(name) == 1)
+        // Keep subfolders (and their feeds) as independent folders after removing a parent.
+        folderRows().filter { it.parent == name }.forEach {
+            changeFolderName(it.name, it.name, null, null)
+        }
     }
 
     private fun ensureFolder(name: String) {
@@ -218,7 +272,7 @@ internal abstract class ReaderDao {
     }
 }
 
-@Database(entities = [Subscription::class, Article::class, ReadArticle::class, CompletedImport::class, Folder::class], version = 2)
+@Database(entities = [Subscription::class, Article::class, ReadArticle::class, CompletedImport::class, Folder::class], version = 3)
 @TypeConverters(PublicationDates::class)
 internal abstract class ReaderDatabase : RoomDatabase() {
     abstract fun reader(): ReaderDao
@@ -228,7 +282,7 @@ internal abstract class ReaderDatabase : RoomDatabase() {
 
         fun get(context: Context): ReaderDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(context.applicationContext, ReaderDatabase::class.java, "reader.db")
-                .addMigrations(folderMigration)
+                .addMigrations(folderMigration, opmlMigration)
                 .build().also { instance = it }
         }
     }

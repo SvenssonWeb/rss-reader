@@ -47,6 +47,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -213,10 +215,11 @@ private fun ReaderApp(
     LaunchedEffect(repository, refreshRequest) {
         refreshing = true
         errors = emptySet()
+        val downloads = Semaphore(4)
         subscriptions.map { subscription ->
             async {
                 try {
-                    val updated = repository.refresh(subscription)
+                    val updated = downloads.withPermit { repository.refresh(subscription) }
                     withContext(storage) { dao.refresh(subscription.id, updated) }
                 } catch (error: CancellationException) {
                     throw error
@@ -319,6 +322,7 @@ private fun ReaderApp(
                                         Text("New folder")
                                     }
                                 }
+                                OpmlActions(dao, onSubscriptionsChanged) { refreshRequest++ }
                                 TextButton(onClick = { showAppearance = true }, shape = RectangleShape) {
                                     Text("Appearance")
                                 }
@@ -545,11 +549,12 @@ private fun ReaderApp(
             },
             onSave = { name ->
                 manage {
+                    var changes = emptyMap<String, String>()
                     onSubscriptionsChanged {
-                        if (original == null) createFolder(name) else renameFolder(original, name)
+                        if (original == null) createFolder(name) else changes = renameFolder(original, name)
                     }
                     if (original == null) expandedCategories = expandedCategories + name
-                    else if (original in expandedCategories) expandedCategories = expandedCategories - original + name
+                    else expandedCategories = expandedCategories.mapTo(mutableSetOf()) { changes[it] ?: it }
                 }
             },
             onDelete = { destination ->
