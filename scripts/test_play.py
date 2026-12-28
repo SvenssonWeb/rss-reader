@@ -105,6 +105,40 @@ class PublishTest(unittest.TestCase):
         self.assertIn("No new merged", notes)
         git.assert_called_with("rev-list", "--first-parent", "a"*16 + ".." + "b"*40)
 
+    @patch("release_notes.pulls")
+    @patch("release_notes.git")
+    def test_history_rewrite_published_baseline(self, git, pulls):
+        head = "b" * 40
+        git.side_effect = [head, "", ""]
+        release = {"status": "completed", "name": "Internal 60 @ d08f2327df62e3b1", "versionCodes": ["60"]}
+        name, notes = release_notes.generate({"releases": [release]}, 61)
+        baseline = "8f75d05091bb154780746942899f6f328ccbc03e"
+        self.assertEqual(name, "Internal 61 @ " + head[:16])
+        self.assertIn("No new merged", notes)
+        git.assert_any_call("merge-base", "--is-ancestor", baseline, head)
+        git.assert_called_with("rev-list", "--first-parent", baseline + ".." + head)
+        pulls.assert_not_called()
+
+    @patch("release_notes.pulls")
+    @patch("release_notes.git")
+    def test_history_rewrite_legacy_pr_associations(self, git, pulls):
+        new = "8f75d05091bb154780746942899f6f328ccbc03e"
+        git.side_effect = ["b" * 40, "", new]
+        pulls.return_value = [{"number": 51, "title": "Starred and Saved",
+                              "merged_at": "today",
+                              "base": {"ref": "main", "repo": {"id": 1503614797}}}]
+        _, notes = release_notes.generate(
+            {"releases": [{"status": "completed", "versionCodes": ["20"]}]}, 61)
+        self.assertEqual(notes, "• Starred and Saved (#51)")
+        pulls.assert_called_once_with("d08f2327df62e3b1aa1fb107c6a8a8c38492808e")
+
+    @patch("release_notes.git")
+    def test_history_rewrite_alias_requires_matching_version(self, git):
+        git.side_effect = ["b" * 40, "", ""]
+        release = {"status": "completed", "name": "Internal 59 @ d08f2327df62e3b1", "versionCodes": ["59"]}
+        release_notes.generate({"releases": [release]}, 61)
+        git.assert_any_call("merge-base", "--is-ancestor", "d08f2327df62e3b1", "b" * 40)
+
     def test_play_limit(self):
         notes = release_notes.format_notes([(1, "😀"*300), (2, "more")], 26)
         self.assertLessEqual(len(notes.encode("utf-16-le")), 1000)
