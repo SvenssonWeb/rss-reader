@@ -30,7 +30,7 @@ class ReaderDatabaseTest {
 
     @Before fun open() {
         db = Room.databaseBuilder(context, ReaderDatabase::class.java, "test.db")
-            .addMigrations(folderMigration)
+            .addMigrations(folderMigration, opmlMigration)
             .allowMainThreadQueries().build()
     }
 
@@ -48,9 +48,13 @@ class ReaderDatabaseTest {
         """.trimIndent())
     }
 
-    @Test fun upgradeFromBuild50PreservesOrderHistoryAndReadState() = runBlocking {
+    @Test fun upgradeFromBuild50PreservesOrderHistoryAndReadState() = checkUpgrade(1)
+
+    @Test fun upgradeFromBuild53PreservesEmptyFoldersAndReadingState() = checkUpgrade(2)
+
+    private fun checkUpgrade(version: Int) = runBlocking {
         db.close()
-        val schema = JSONObject(File("schemas/dev.rssreader.app.ReaderDatabase/1.json").readText())
+        val schema = JSONObject(File("schemas/dev.rssreader.app.ReaderDatabase/$version.json").readText())
             .getJSONObject("database").getJSONArray("entities")
         context.openOrCreateDatabase("test.db", Context.MODE_PRIVATE, null).use { old ->
             for (i in 0 until schema.length()) {
@@ -66,11 +70,12 @@ class ReaderDatabaseTest {
             old.execSQL("INSERT INTO subscriptions VALUES (0,'z','Site','Work','https://z.org'),(3,'a','Blog','Art','https://a.org'),(5,'b','News','Work','https://b.org')")
             old.execSQL("INSERT INTO articles(id,feedId,feed,title,snippet,html) VALUES ('z:1','z','Site','Title','Intro','Body')")
             old.execSQL("INSERT INTO read_articles VALUES ('z:1')")
-            old.version = 1
+            if (version == 2) old.execSQL("INSERT INTO folders(name, position) VALUES ('Work',0),('Empty',1),('Art',2)")
+            old.version = version
         }
         open()
         assertEquals(listOf("z", "a", "b"), dao.initialize(prefs, repo).map { it.id })
-        assertEquals(listOf("Work", "Art"), dao.folderNames())
+        assertEquals(if (version == 2) listOf("Work", "Empty", "Art") else listOf("Work", "Art"), dao.folderNames())
         assertEquals(listOf("z", "b", "a"), dao.library().feeds.map { it.id })
         assertTrue(dao.history("z").first().single().isRead)
         assertEquals("Body", dao.body("z:1"))
@@ -239,5 +244,59 @@ class ReaderDatabaseTest {
         dao.refresh(feed.id, articles)
         assertTrue(dao.initialize(prefs, repo).isEmpty())
         assertTrue(dao.history(feed.id).first().isEmpty())
+    }
+
+    @Test fun opmlIsAdditiveAndRoundTripsAfterRestart() = runBlocking {
+        cache("xkcd")
+        val feed = dao.initialize(prefs, repo).single { it.id == "xkcd" }
+        dao.markRead(listOf(ReadArticle("xkcd:old")))
+        dao.renameFeed(feed.id, "Cartoon")
+        val before = dao.library()
+        val doc = readOpml("""
+            <opml version="2.0"><body>
+              <outline text="Nyheter &amp; sport">
+                <outline text="Empty"/>
+                <outline text="Local">
+                  <outline text="Replacement" xmlUrl="${feed.url}"/>
+                  <outline title="Malmö" xmlUrl="https://EXAMPLE.org/feed?a=1&amp;b=2"/>
+                </outline>
+              </outline>
+              <outline xmlUrl="https://example.org/feed?a=1&amp;b=2#top"/>
+              <outline xmlUrl="file:///missing"/>
+              <outline xmlUrl="http://example.org/other"/>
+            </body></opml>
+        """.byteInputStream())
+        val preview = dao.previewOpml(doc)
+        assertEquals(2, preview.duplicates)
+        assertEquals(1, preview.skipped)
+        assertEquals(before, dao.library())
+        val added = dao.importOpml(doc)
+        assertEquals("https://example.org/other", added.feeds.last().url)
+        assertEquals(listOf("Nyheter & sport › Local", "Unfiled"), added.feeds.map { it.category })
+        db.close()
+        open()
+        dao.initialize(prefs, repo)
+        assertEquals(before.feeds + added.feeds, dao.library().feeds)
+        assertTrue(dao.history(feed.id).first().single().isRead)
+        assertTrue(dao.importOpml(doc).feeds.isEmpty())
+        dao.renameFolder("Nyheter & sport", "A & B")
+        val (folders, feeds) = dao.exportOpml()
+        val bytes = java.io.ByteArrayOutputStream()
+        writeOpml(bytes, folders, feeds)
+        val copy = readOpml(bytes.toByteArray().inputStream())
+        assertTrue(listOf("A & B", "Empty") in copy.folders)
+        assertEquals(listOf("A & B", "Local"), copy.feeds.single { it.title == "Malmö" }.path)
+        assertEquals(feeds.map { it.url }.toSet(), copy.feeds.map { it.url }.toSet())
+        assertTrue(dao.previewOpml(copy).folders.isEmpty())
+        assertTrue(dao.previewOpml(copy).feeds.isEmpty())
+    }
+
+    @Test fun invalidOpmlIsRejectedBeforeImport() {
+        for (xml in listOf(
+            "<rss/>", "<opml/>", "<opml><body><outline>",
+            "<!DOCTYPE opml SYSTEM 'file:///missing'><opml><body/></opml>",
+            "<opml><body>" + "<outline>".repeat(100) + "</outline>".repeat(100) + "</body></opml>",
+            "<opml><body/></opml>" + " ".repeat(5 * 1024 * 1024),
+        )) assertThrows(Exception::class.java) { readOpml(xml.byteInputStream()) }
     }
 }
