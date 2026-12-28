@@ -22,13 +22,13 @@ private fun OpmlImport.summary() =
 @Composable
 internal fun OpmlActions(
     dao: ReaderDao,
+    session: ReadingSession,
     update: suspend (ReaderDao.() -> Unit) -> Unit,
     refresh: () -> Unit,
 ) {
     val resolver = LocalContext.current.contentResolver
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
-    var preview by remember { mutableStateOf<Pair<OpmlDocument, OpmlImport>?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
     var confirmExport by remember { mutableStateOf(false) }
 
@@ -40,6 +40,8 @@ internal fun OpmlActions(
                 work()
             } catch (error: CancellationException) {
                 throw error
+            } catch (_: OpmlLimitException) {
+                message = "This library exceeds the OPML limits (5 MB, 50,000 entries). No subscriptions were written."
             } catch (_: Exception) {
                 message = failure
             } finally {
@@ -50,7 +52,7 @@ internal fun OpmlActions(
 
     val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) runTask("Couldn’t open this file. Choose a valid OPML file up to 5 MB.") {
-            preview = withContext(Dispatchers.IO) {
+            session.opmlPreview = withContext(Dispatchers.IO) {
                 val doc = checkNotNull(resolver.openInputStream(uri)).use(::readOpml)
                 doc to dao.previewOpml(doc)
             }
@@ -60,7 +62,8 @@ internal fun OpmlActions(
         if (uri != null) runTask("Couldn’t save OPML. Try another location.") {
             val count = withContext(Dispatchers.IO) {
                 val (folders, feeds) = dao.exportOpml()
-                checkNotNull(resolver.openOutputStream(uri, "wt")).use { writeOpml(it, folders, feeds) }
+                val bytes = exportBytes(folders, feeds)
+                checkNotNull(resolver.openOutputStream(uri, "wt")).use { it.write(bytes) }
                 feeds.size
             }
             message = "Exported $count feeds."
@@ -88,9 +91,9 @@ internal fun OpmlActions(
         },
         dismissButton = { TextButton(onClick = { confirmExport = false }) { Text("Cancel") } },
     )
-    preview?.let { (doc, plan) ->
+    session.opmlPreview?.let { (doc, plan) ->
         AlertDialog(
-            onDismissRequest = { preview = null },
+            onDismissRequest = { session.opmlPreview = null },
             title = { Text("Import subscriptions?") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -101,7 +104,7 @@ internal fun OpmlActions(
             },
             confirmButton = {
                 TextButton(enabled = plan.feeds.isNotEmpty() || plan.folders.isNotEmpty(), onClick = {
-                    preview = null
+                    session.opmlPreview = null
                     runTask("Couldn’t import subscriptions.") {
                         lateinit var result: OpmlImport
                         update { result = importOpml(doc) }
@@ -110,7 +113,7 @@ internal fun OpmlActions(
                     }
                 }) { Text("Import") }
             },
-            dismissButton = { TextButton(onClick = { preview = null }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { session.opmlPreview = null }) { Text("Cancel") } },
         )
     }
     message?.let {

@@ -281,14 +281,22 @@ class ReaderDatabaseTest {
         assertTrue(dao.importOpml(doc).feeds.isEmpty())
         dao.renameFolder("Nyheter & sport", "A & B")
         val (folders, feeds) = dao.exportOpml()
-        val bytes = java.io.ByteArrayOutputStream()
-        writeOpml(bytes, folders, feeds)
-        val copy = readOpml(bytes.toByteArray().inputStream())
+        val copy = readOpml(exportBytes(folders, feeds).inputStream())
         assertTrue(listOf("A & B", "Empty") in copy.folders)
         assertEquals(listOf("A & B", "Local"), copy.feeds.single { it.title == "Malmö" }.path)
         assertEquals(feeds.map { it.url }.toSet(), copy.feeds.map { it.url }.toSet())
         assertTrue(dao.previewOpml(copy).folders.isEmpty())
         assertTrue(dao.previewOpml(copy).feeds.isEmpty())
+    }
+
+    @Test fun largeExportIncludesTheExtraUnfiledOutline() {
+        val folders = listOf(Folder("Unfiled", 0))
+        val feeds = List(10_000) { FeedSource("$it", "Site", "Unfiled", "https://example.org/$it") }
+        val data = exportBytes(folders, feeds)
+        assertEquals(10_000, readOpml(data.inputStream()).feeds.size)
+        assertThrows(OpmlLimitException::class.java) {
+            exportBytes(folders, feeds.map { it.copy(name = "a".repeat(550)) })
+        }
     }
 
     @Test fun invalidOpmlIsRejectedBeforeImport() {
