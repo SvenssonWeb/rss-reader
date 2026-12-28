@@ -264,7 +264,6 @@ private fun ReaderApp(
     LaunchedEffect(loadedHistory != null, active, selected) {
         if (loadedHistory != null && active == null) selected = null
     }
-    val pageIds = remember(pages) { pages.map { it.id } }
 
     var appearance by remember { mutableStateOf(Appearance.load(preferences.all)) }
     var showAppearance by rememberSaveable { mutableStateOf(false) }
@@ -470,7 +469,7 @@ private fun ReaderApp(
                         }
                         if (wide) VerticalDivider()
                         if (active != null && pages.isNotEmpty()) {
-                            key(sessionNumber, pageIds) {
+                            key(sessionNumber) {
                                 ArticleReader(
                                     dao = dao,
                                     appearance = appearance,
@@ -686,8 +685,10 @@ private fun ArticleReader(
     onKeepUnread: (String) -> Unit,
     keepUnread: Set<String>,
 ) {
-    val pager = rememberPagerState(initialPage = pages.indexOfFirst { it.id == initialId }.coerceAtLeast(0)) {
-        pages.size
+    // Re-anchor a shrinking collection without disposing the reader or its keyed article view.
+    val pageIds = remember(pages) { pages.map { it.id } }
+    val pager = key(pageIds) {
+        rememberPagerState(initialPage = pageIds.indexOf(initialId).coerceAtLeast(0)) { pages.size }
     }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
