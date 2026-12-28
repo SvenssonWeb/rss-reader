@@ -2,6 +2,7 @@ package dev.rssreader.app
 
 import android.util.Xml
 import org.xmlpull.v1.XmlPullParser
+import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.URI
@@ -21,6 +22,7 @@ internal data class OpmlImport(
     val skipped: Int,
 )
 
+private const val MAX_OUTLINES = 50_000
 private const val MAX_BYTES = 5 * 1024 * 1024
 
 internal fun readOpml(input: InputStream): OpmlDocument {
@@ -53,7 +55,7 @@ internal fun readOpml(input: InputStream): OpmlDocument {
                 XmlPullParser.END_DOCUMENT -> error("Incomplete OPML")
                 XmlPullParser.START_TAG -> {
                     require(xml.depth == depth + 1 && xml.name == "outline")
-                    require(++outlines <= 10000 && path.size <= 32)
+                    require(++outlines <= MAX_OUTLINES && path.size <= 32)
                     val title = attribute("text").orEmpty().ifBlank { attribute("title").orEmpty() }
                     require(title.length <= 2048 && path.sumOf { it.length } <= 4096)
                     val url = attribute("xmlUrl")
@@ -129,7 +131,30 @@ internal fun planOpml(doc: OpmlDocument, existing: List<Folder>, feeds: List<Fee
     return OpmlImport(added, fresh, doc.feeds.size - fresh.size, doc.skipped)
 }
 
-internal fun writeOpml(output: OutputStream, folders: List<Folder>, feeds: List<FeedSource>) {
+internal class OpmlLimitException : Exception()
+
+// Validate the exact output against the reader before writing to the chosen document.
+internal fun exportBytes(folders: List<Folder>, feeds: List<FeedSource>): ByteArray {
+    if (folders.size + feeds.size > MAX_OUTLINES) throw OpmlLimitException()
+    val buffer = object : ByteArrayOutputStream() {
+        override fun write(b: Int) {
+            if (size() >= MAX_BYTES) throw OpmlLimitException()
+            super.write(b)
+        }
+
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            if (len > MAX_BYTES - size()) throw OpmlLimitException()
+            super.write(b, off, len)
+        }
+    }
+    writeOpml(buffer, folders, feeds)
+    val bytes = buffer.toByteArray()
+    val restored = readOpml(bytes.inputStream())
+    check(restored.feeds.size == feeds.size && restored.folders.size == folders.size)
+    return bytes
+}
+
+private fun writeOpml(output: OutputStream, folders: List<Folder>, feeds: List<FeedSource>) {
     val xml = Xml.newSerializer()
     xml.setOutput(output, "UTF-8")
     xml.startDocument("UTF-8", true)
@@ -143,7 +168,7 @@ internal fun writeOpml(output: OutputStream, folders: List<Folder>, feeds: List<
         xml.startTag(null, "outline").attribute(null, "text", folder.leaf ?: folder.name)
         for (feed in grouped[folder.name].orEmpty()) {
             xml.startTag(null, "outline").attribute(null, "type", "rss")
-                .attribute(null, "text", feed.name).attribute(null, "title", feed.name)
+                .attribute(null, "text", feed.name)
                 .attribute(null, "xmlUrl", feed.url).endTag(null, "outline")
         }
         children[folder.name].orEmpty().forEach { writeFolder(it) }
