@@ -76,7 +76,7 @@ internal fun FeedManagementDialog(
                         )
                     }
                 }
-                FeedAction.Unsubscribe -> Text("Remove ${subscription.name} from your feeds?")
+                FeedAction.Unsubscribe -> Text("Remove ${subscription.name} from your feeds? Starred and saved articles will stay available.")
             }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },

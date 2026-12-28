@@ -43,6 +43,17 @@ internal val folderMigration = object : Migration(1, 2) {
 @Entity(tableName = "read_articles")
 internal data class ReadArticle(@PrimaryKey val articleId: String)
 
+internal enum class CollectionKind { Starred, Saved }
+
+@Entity(tableName = "article_marks", primaryKeys = ["articleId", "kind"])
+internal data class ArticleMark(val articleId: String, val kind: CollectionKind)
+
+internal val marksMigration = object : Migration(3, 4) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("CREATE TABLE article_marks (articleId TEXT NOT NULL, kind TEXT NOT NULL, PRIMARY KEY(articleId, kind))")
+    }
+}
+
 @Entity(tableName = "imports")
 internal data class CompletedImport(@PrimaryKey val name: String = "preferences-v1")
 
@@ -67,6 +78,32 @@ internal abstract class ReaderDao {
     @Upsert abstract fun storeArticles(rows: List<Article>)
     @Insert(onConflict = OnConflictStrategy.IGNORE) abstract fun markRead(rows: List<ReadArticle>)
     @Query("DELETE FROM read_articles WHERE articleId = :id") abstract fun markUnread(id: String)
+
+    @Query("SELECT * FROM article_marks")
+    abstract fun marks(): Flow<List<ArticleMark>>
+
+    @Query("INSERT OR IGNORE INTO article_marks(articleId, kind) SELECT id, :kind FROM articles WHERE id = :id")
+    protected abstract fun addMark(id: String, kind: CollectionKind)
+
+    @Query("DELETE FROM article_marks WHERE articleId = :id AND kind = :kind")
+    protected abstract fun removeMark(id: String, kind: CollectionKind): Int
+
+    @Query("""DELETE FROM articles WHERE id = :id AND feedId NOT IN (SELECT id FROM subscriptions)
+        AND id NOT IN (SELECT articleId FROM article_marks)""")
+    protected abstract fun discardOrphan(id: String)
+
+    @Transaction
+    open fun toggleMark(id: String, kind: CollectionKind) {
+        if (removeMark(id, kind) == 0) addMark(id, kind) else discardOrphan(id)
+    }
+
+    @Query("""SELECT a.id, a.feedId, COALESCE(s.name, a.feed) AS feed, a.published, a.title, a.snippet, '' AS html,
+        a.url, a.author, a.discussionUrl, a.thumbnailUrl, a.previewUrl, r.articleId IS NOT NULL AS isRead
+        FROM article_marks m JOIN articles a ON m.articleId = a.id
+        LEFT JOIN subscriptions s ON a.feedId = s.id
+        LEFT JOIN read_articles r ON a.id = r.articleId
+        WHERE m.kind = :kind ORDER BY a.published DESC, a.rowid ASC""")
+    abstract fun collection(kind: CollectionKind): Flow<List<ArticleState>>
 
     // Keep HTML out of the list cursor, including when a read flag changes.
     @Query("""SELECT a.id, a.feedId, s.name AS feed, a.published, a.title, a.snippet, '' AS html,
@@ -101,20 +138,27 @@ internal abstract class ReaderDao {
 
     @Query("""SELECT a.feedId, COUNT(*) AS unread
         FROM articles a LEFT JOIN read_articles r ON a.id = r.articleId
-        WHERE r.articleId IS NULL GROUP BY a.feedId""")
+        WHERE r.articleId IS NULL AND a.feedId IN (SELECT id FROM subscriptions) GROUP BY a.feedId""")
     abstract fun unreadCounts(): Flow<List<FeedCount>>
 
     @Query("SELECT EXISTS(SELECT 1 FROM subscriptions WHERE id = :feedId)")
     abstract fun subscribed(feedId: String): Boolean
 
+    @Query("""SELECT a.id FROM articles a JOIN article_marks m ON m.articleId = a.id
+        WHERE a.feedId = :feedId AND m.kind = 'Saved'""")
+    protected abstract fun savedIds(feedId: String): List<String>
+
     @Transaction
     open fun refresh(feedId: String, articles: List<Article>) {
         // A slow response must not recreate history after unsubscribe.
-        if (subscribed(feedId)) storeArticles(articles)
+        if (subscribed(feedId)) {
+            val pinned = savedIds(feedId).toHashSet()
+            storeArticles(articles.filterNot { it.id in pinned })
+        }
     }
 
     @Query("DELETE FROM subscriptions WHERE id = :id") abstract fun deleteSubscription(id: String)
-    @Query("DELETE FROM articles WHERE feedId = :id") abstract fun deleteHistory(id: String)
+    @Query("DELETE FROM articles WHERE feedId = :id AND id NOT IN (SELECT articleId FROM article_marks)") abstract fun deleteHistory(id: String)
     @Query("SELECT name FROM folders ORDER BY position")
     abstract fun folderNames(): List<String>
 
@@ -272,7 +316,7 @@ internal abstract class ReaderDao {
     }
 }
 
-@Database(entities = [Subscription::class, Article::class, ReadArticle::class, CompletedImport::class, Folder::class], version = 3)
+@Database(entities = [Subscription::class, Article::class, ReadArticle::class, CompletedImport::class, Folder::class, ArticleMark::class], version = 4)
 @TypeConverters(PublicationDates::class)
 internal abstract class ReaderDatabase : RoomDatabase() {
     abstract fun reader(): ReaderDao
@@ -282,7 +326,7 @@ internal abstract class ReaderDatabase : RoomDatabase() {
 
         fun get(context: Context): ReaderDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(context.applicationContext, ReaderDatabase::class.java, "reader.db")
-                .addMigrations(folderMigration, opmlMigration)
+                .addMigrations(folderMigration, opmlMigration, marksMigration)
                 .build().also { instance = it }
         }
     }
