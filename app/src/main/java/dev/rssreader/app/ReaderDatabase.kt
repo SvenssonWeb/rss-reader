@@ -3,6 +3,8 @@ package dev.rssreader.app
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.room.*
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import java.io.IOException
 import java.time.Instant
 import kotlinx.coroutines.flow.Flow
@@ -12,6 +14,18 @@ import kotlinx.coroutines.Dispatchers
 
 @Entity(tableName = "subscriptions", primaryKeys = ["id"])
 internal data class Subscription(val position: Int, @Embedded val feed: FeedSource)
+
+@Entity(tableName = "folders")
+internal data class Folder(@PrimaryKey val name: String, val position: Int)
+
+internal data class Library(val folders: List<String>, val feeds: List<FeedSource>)
+
+internal val folderMigration = object : Migration(1, 2) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("CREATE TABLE folders (name TEXT NOT NULL PRIMARY KEY, position INTEGER NOT NULL)")
+        db.execSQL("INSERT INTO folders(name, position) SELECT category, MIN(position) FROM subscriptions GROUP BY category")
+    }
+}
 
 // A read ID may predate the oldest article in the last XML snapshot.
 @Entity(tableName = "read_articles")
@@ -43,9 +57,10 @@ internal abstract class ReaderDao {
     @Query("DELETE FROM read_articles WHERE articleId = :id") abstract fun markUnread(id: String)
 
     // Keep HTML out of the list cursor, including when a read flag changes.
-    @Query("""SELECT a.id, a.feedId, a.feed, a.published, a.title, a.snippet, '' AS html,
+    @Query("""SELECT a.id, a.feedId, s.name AS feed, a.published, a.title, a.snippet, '' AS html,
         a.url, a.author, a.discussionUrl, a.thumbnailUrl, a.previewUrl, r.articleId IS NOT NULL AS isRead
-        FROM articles a LEFT JOIN read_articles r ON a.id = r.articleId
+        FROM articles a JOIN subscriptions s ON a.feedId = s.id
+        LEFT JOIN read_articles r ON a.id = r.articleId
         WHERE a.feedId = :feedId ORDER BY a.published DESC, a.rowid ASC""")
     abstract fun history(feedId: String): Flow<List<ArticleState>>
 
@@ -88,8 +103,77 @@ internal abstract class ReaderDao {
 
     @Query("DELETE FROM subscriptions WHERE id = :id") abstract fun deleteSubscription(id: String)
     @Query("DELETE FROM articles WHERE feedId = :id") abstract fun deleteHistory(id: String)
+    @Query("SELECT name FROM folders ORDER BY position")
+    abstract fun folderNames(): List<String>
+
+    @Transaction
+    open fun library(): Library {
+        val folders = folderNames()
+        val byFolder = subscriptions().groupBy { it.feed.category }
+        return Library(folders, folders.flatMap { name -> byFolder[name].orEmpty().map { it.feed } })
+    }
+
+    @Query("INSERT INTO folders(name, position) SELECT :name, COALESCE(MAX(position), -1) + 1 FROM folders")
+    protected abstract fun insertFolder(name: String)
+
+    @Query("UPDATE folders SET name = :new WHERE name = :old")
+    protected abstract fun changeFolderName(old: String, new: String): Int
+
+    @Query("UPDATE subscriptions SET category = :destination WHERE category = :source")
+    protected abstract fun moveContents(source: String, destination: String)
+
+    @Query("DELETE FROM folders WHERE name = :name AND NOT EXISTS (SELECT 1 FROM subscriptions WHERE category = :name)")
+    protected abstract fun removeEmptyFolder(name: String): Int
+
     @Query("UPDATE subscriptions SET category = :folder WHERE id = :id")
-    abstract fun move(id: String, folder: String)
+    protected abstract fun moveFeed(id: String, folder: String)
+
+    @Query("UPDATE subscriptions SET name = :name WHERE id = :id")
+    protected abstract fun changeFeedName(id: String, name: String): Int
+
+    @Transaction
+    open fun renameFeed(id: String, name: String) {
+        require(name.isNotBlank())
+        check(changeFeedName(id, name.trim()) == 1)
+    }
+
+    @Transaction
+    open fun createFolder(name: String) {
+        val clean = name.trim()
+        require(clean.isNotEmpty() && folderNames().none { it.equals(clean, ignoreCase = true) })
+        insertFolder(clean)
+    }
+
+    @Transaction
+    open fun renameFolder(old: String, name: String) {
+        val clean = name.trim()
+        require(clean.isNotEmpty() && folderNames().none { it != old && it.equals(clean, ignoreCase = true) })
+        check(changeFolderName(old, clean) == 1)
+        moveContents(old, clean)
+    }
+
+    @Transaction
+    open fun deleteFolder(name: String, destination: String?) {
+        if (destination != null) {
+            require(destination != name && destination in folderNames())
+            moveContents(name, destination)
+        }
+        check(removeEmptyFolder(name) == 1)
+    }
+
+    private fun ensureFolder(name: String) {
+        if (name !in folderNames()) {
+            require(name == name.trim())
+            createFolder(name)
+        }
+    }
+
+    @Transaction
+    open fun move(id: String, folder: String) {
+        if (!subscribed(id)) return
+        ensureFolder(folder)
+        moveFeed(id, folder)
+    }
 
     @Transaction
     open fun unsubscribe(id: String) {
@@ -101,6 +185,7 @@ internal abstract class ReaderDao {
     open fun subscribe(feed: FeedSource, initial: List<Article>) {
         val existing = subscriptions()
         require(existing.none { normalizeFeedUrl(it.feed.url) == normalizeFeedUrl(feed.url) })
+        ensureFolder(feed.category)
         insertSubscriptions(listOf(Subscription((existing.lastOrNull()?.position ?: -1) + 1, feed)))
         storeArticles(initial)
     }
@@ -115,6 +200,7 @@ internal abstract class ReaderDao {
             val saved = prefs.getString("subscriptions", null)
             val feeds = if (saved != null) legacyFeeds(saved)
                 else starterFeeds + legacyFeeds(prefs.getString("custom_feeds", null) ?: "[]")
+            feeds.map { it.category }.distinct().forEach { insertFolder(it) }
             insertSubscriptions(feeds.mapIndexed { index, feed -> Subscription(index, feed) })
             for (feed in feeds) {
                 val articles = try {
@@ -132,7 +218,7 @@ internal abstract class ReaderDao {
     }
 }
 
-@Database(entities = [Subscription::class, Article::class, ReadArticle::class, CompletedImport::class], version = 1)
+@Database(entities = [Subscription::class, Article::class, ReadArticle::class, CompletedImport::class, Folder::class], version = 2)
 @TypeConverters(PublicationDates::class)
 internal abstract class ReaderDatabase : RoomDatabase() {
     abstract fun reader(): ReaderDao
@@ -142,6 +228,7 @@ internal abstract class ReaderDatabase : RoomDatabase() {
 
         fun get(context: Context): ReaderDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(context.applicationContext, ReaderDatabase::class.java, "reader.db")
+                .addMigrations(folderMigration)
                 .build().also { instance = it }
         }
     }
