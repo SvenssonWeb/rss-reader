@@ -62,6 +62,7 @@ private val writes = CoroutineScope(SupervisorJob() + storage)
 
 // Keep potentially long paging sessions across rotation without putting them in a Bundle.
 internal class ReadingSession : ViewModel() {
+    var opmlPreview by mutableStateOf<Pair<OpmlDocument, OpmlImport>?>(null)
     var ids by mutableStateOf<List<String>>(emptyList())
     var kept by mutableStateOf<Set<String>>(emptySet())
 }
@@ -322,7 +323,7 @@ private fun ReaderApp(
                                         Text("New folder")
                                     }
                                 }
-                                OpmlActions(dao, onSubscriptionsChanged) { refreshRequest++ }
+                                OpmlActions(dao, readingSession, onSubscriptionsChanged) { refreshRequest++ }
                                 TextButton(onClick = { showAppearance = true }, shape = RectangleShape) {
                                     Text("Appearance")
                                 }
