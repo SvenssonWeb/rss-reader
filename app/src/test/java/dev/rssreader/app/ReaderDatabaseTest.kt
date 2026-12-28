@@ -30,7 +30,7 @@ class ReaderDatabaseTest {
 
     @Before fun open() {
         db = Room.databaseBuilder(context, ReaderDatabase::class.java, "test.db")
-            .addMigrations(folderMigration, opmlMigration)
+            .addMigrations(folderMigration, opmlMigration, marksMigration)
             .allowMainThreadQueries().build()
     }
 
@@ -52,6 +52,35 @@ class ReaderDatabaseTest {
 
     @Test fun upgradeFromBuild53PreservesEmptyFoldersAndReadingState() = checkUpgrade(2)
 
+    @Test fun upgradeFromBuild56PreservesLibraryAndReadHistory() = checkUpgrade(3)
+
+    @Test fun marksPersistIndependentlyAndProtectOfflineContent() = runBlocking {
+        cache("xkcd")
+        val feed = dao.initialize(prefs, repo).single { it.id == "xkcd" }
+        val story = repo.legacyCache(feed).single()
+        val id = story.id
+        dao.toggleMark(id, CollectionKind.Saved)
+        dao.toggleMark(id, CollectionKind.Starred)
+        assertFalse(dao.collection(CollectionKind.Saved).first().single().isRead)
+        dao.markRead(listOf(ReadArticle(id)))
+        dao.refresh(feed.id, listOf(story.copy(html = "Shorter")))
+        db.close()
+        open()
+        assertEquals(story.html, dao.body(id))
+        assertTrue(dao.collection(CollectionKind.Starred).first().single().isRead)
+        dao.toggleMark(id, CollectionKind.Starred)
+        assertTrue(dao.collection(CollectionKind.Starred).first().isEmpty())
+        assertTrue(dao.history(feed.id).first().single().isRead)
+        dao.markUnread(id)
+        dao.unsubscribe(feed.id)
+        assertFalse(dao.collection(CollectionKind.Saved).first().single().isRead)
+        assertEquals(story.html, dao.body(id))
+        dao.toggleMark(id, CollectionKind.Saved)
+        assertEquals("", dao.body(id))
+        dao.toggleMark(id, CollectionKind.Starred)
+        assertTrue(dao.marks().first().isEmpty())
+    }
+
     private fun checkUpgrade(version: Int) = runBlocking {
         db.close()
         val schema = JSONObject(File("schemas/dev.rssreader.app.ReaderDatabase/$version.json").readText())
@@ -70,12 +99,12 @@ class ReaderDatabaseTest {
             old.execSQL("INSERT INTO subscriptions VALUES (0,'z','Site','Work','https://z.org'),(3,'a','Blog','Art','https://a.org'),(5,'b','News','Work','https://b.org')")
             old.execSQL("INSERT INTO articles(id,feedId,feed,title,snippet,html) VALUES ('z:1','z','Site','Title','Intro','Body')")
             old.execSQL("INSERT INTO read_articles VALUES ('z:1')")
-            if (version == 2) old.execSQL("INSERT INTO folders(name, position) VALUES ('Work',0),('Empty',1),('Art',2)")
+            if (version >= 2) old.execSQL("INSERT INTO folders(name, position) VALUES ('Work',0),('Empty',1),('Art',2)")
             old.version = version
         }
         open()
         assertEquals(listOf("z", "a", "b"), dao.initialize(prefs, repo).map { it.id })
-        assertEquals(if (version == 2) listOf("Work", "Empty", "Art") else listOf("Work", "Art"), dao.folderNames())
+        assertEquals(if (version >= 2) listOf("Work", "Empty", "Art") else listOf("Work", "Art"), dao.folderNames())
         assertEquals(listOf("z", "b", "a"), dao.library().feeds.map { it.id })
         assertTrue(dao.history("z").first().single().isRead)
         assertEquals("Body", dao.body("z:1"))

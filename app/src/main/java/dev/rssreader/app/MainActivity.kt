@@ -63,6 +63,7 @@ private val writes = CoroutineScope(SupervisorJob() + storage)
 // Keep potentially long paging sessions across rotation without putting them in a Bundle.
 internal class ReadingSession : ViewModel() {
     var opmlPreview by mutableStateOf<Pair<OpmlDocument, OpmlImport>?>(null)
+    var collectionPages by mutableStateOf<List<Article>>(emptyList())
     var ids by mutableStateOf<List<String>>(emptyList())
     var kept by mutableStateOf<Set<String>>(emptySet())
 }
@@ -163,6 +164,9 @@ private fun ReaderApp(
         preferences.edit().putString("selected_feed", feed?.id).apply()
     }
     var unreadOnly by rememberSaveable { mutableStateOf(true) }
+    var collection by rememberSaveable { mutableStateOf<CollectionKind?>(null) }
+    val markRows by remember(dao) { dao.marks() }.collectAsState(emptyList())
+    val marks = remember(markRows) { markRows.toSet() }
     val session = readingSession.ids
     var sessionNumber by rememberSaveable { mutableIntStateOf(0) }
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
@@ -205,7 +209,7 @@ private fun ReaderApp(
                 dao.action()
             } catch (_: android.database.SQLException) {
                 withContext(Dispatchers.Main) {
-                    Toast.makeText(app, "Couldn’t save read status", Toast.LENGTH_LONG).show()
+                    Toast.makeText(app, "Couldn’t save article status", Toast.LENGTH_LONG).show()
                 }
             }
         }
@@ -232,15 +236,26 @@ private fun ReaderApp(
         refreshing = false
     }
     val subscriptionsById = subscriptions.associateBy { it.id }
-    val history = key(feed?.id) {
-        val id = feed?.id
-        if (id == null) emptyList() else remember(dao, id) { dao.history(id) }.collectAsState(emptyList()).value
+    fun toggle(id: String, kind: CollectionKind) {
+        saveReadState { toggleMark(id, kind) }
+        if (id == selected && readingSession.collectionPages.any { it.id == id && it.feedId !in subscriptionsById }
+            && marks.count { it.articleId == id } == 1 && ArticleMark(id, kind) in marks) selected = null
+    }
+    val history = key(feed?.id, collection) {
+        val kind = collection
+        if (kind != null) remember(dao, kind) { dao.collection(kind) }.collectAsState(emptyList()).value
+        else {
+            val id = feed?.id
+            if (id == null) emptyList() else remember(dao, id) { dao.history(id) }.collectAsState(emptyList()).value
+        }
     }
     val source = remember(history) { history.map { it.article } }
     val read = remember(history) { history.filter { it.isRead }.mapTo(hashSetOf()) { it.article.id } }
-    val sourceName = feed?.name ?: "No subscriptions"
-    val visible = source.filter { !unreadOnly || it.id !in read }
-    val pages = remember(session, source, selected) {
+    val sourceName = collection?.name ?: feed?.name ?: "No subscriptions"
+    val visible = source.filter { collection != null || !unreadOnly || it.id !in read }
+    val pages = if (collection != null && readingSession.collectionPages.isNotEmpty()) {
+        readingSession.collectionPages
+    } else remember(session, source, selected) {
         val byId = source.associateBy { it.id }
         if (session.isEmpty()) listOfNotNull(selected?.let(byId::get))
         else session.mapNotNull(byId::get)
@@ -257,6 +272,7 @@ private fun ReaderApp(
     }
 
     fun open(article: Article) {
+        readingSession.collectionPages = if (collection != null) visible else emptyList()
         readingSession.ids = visible.map { it.id }
         sessionNumber++
         readingSession.kept = emptySet()
@@ -264,8 +280,10 @@ private fun ReaderApp(
         saveReadState { markRead(listOf(ReadArticle(article.id))) }
     }
 
-    fun selectFeed(id: String?) {
-        if (feed?.id != id) {
+    fun selectFeed(id: String?, kind: CollectionKind? = null) {
+        if (feed?.id != id || collection != kind) {
+            collection = kind
+            readingSession.collectionPages = emptyList()
             feedId = id
             readingSession.ids = emptyList()
             readingSession.kept = emptySet()
@@ -294,7 +312,7 @@ private fun ReaderApp(
                         TextButton(onClick = { refreshRequest++ }, enabled = !refreshing, shape = RectangleShape) {
                             Text("Refresh")
                         }
-                        TextButton(onClick = { unreadOnly = !unreadOnly }, shape = RectangleShape) {
+                        if (collection == null) TextButton(onClick = { unreadOnly = !unreadOnly }, shape = RectangleShape) {
                             Text(if (unreadOnly) "Unread" else "All")
                         }
                     }
@@ -311,6 +329,14 @@ private fun ReaderApp(
                             windowInsets = WindowInsets(0, 0, 0, 0),
                         ) {
                             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                                CollectionKind.entries.forEach { kind ->
+                                    FeedDrawerRow(
+                                        name = kind.name,
+                                        unreadCount = markRows.count { it.kind == kind },
+                                        selected = collection == kind,
+                                        onClick = { selectFeed(feed?.id, kind) },
+                                    )
+                                }
                                 fun unreadCount(item: FeedSource) =
                                     unreadByFeed[item.id] ?: 0
 
@@ -357,7 +383,7 @@ private fun ReaderApp(
                                             FeedDrawerRow(
                                                 name = subscription.name,
                                                 unreadCount = unreadCount(subscription),
-                                                selected = feed?.id == subscription.id,
+                                                selected = collection == null && feed?.id == subscription.id,
                                                 nested = true,
                                                 onClick = { selectFeed(subscription.id) },
                                                 onLongClick = { managingFeedId = subscription.id },
@@ -373,7 +399,7 @@ private fun ReaderApp(
                         if (wide || active == null) {
                             Column(Modifier.weight(if (wide) 0.42f else 1f).fillMaxHeight()) {
                                 if (refreshing) LinearProgressIndicator(Modifier.fillMaxWidth())
-                                val sourceErrors = listOfNotNull(feed?.takeIf { it.id in errors }?.name)
+                                val sourceErrors = listOfNotNull(feed?.takeIf { collection == null && it.id in errors }?.name)
                                 if (sourceErrors.isNotEmpty()) {
                                     Text(
                                         "Couldn’t refresh ${sourceErrors.joinToString()}",
@@ -382,7 +408,9 @@ private fun ReaderApp(
                                         style = MaterialTheme.typography.bodySmall,
                                     )
                                 }
-                                if (feed == null) {
+                                if (collection != null && visible.isEmpty()) {
+                                    Text("No ${collection?.name?.lowercase()} articles", Modifier.padding(20.dp))
+                                } else if (collection == null && feed == null) {
                                     Text("No subscriptions", Modifier.padding(20.dp))
                                     TextButton(onClick = { addFeedError = null; showAddFeed = true }) { Text("Add feed") }
                                 } else if (visible.isEmpty() && !refreshing && sourceErrors.isEmpty()) {
@@ -407,6 +435,7 @@ private fun ReaderApp(
                                                 if (article.snippet.isNotBlank()) {
                                                     Text(article.snippet, style = MaterialTheme.typography.bodySmall, maxLines = appearance.density.lines)
                                                 }
+                                                ArticleMarks(article.id, marks, ::toggle)
                                             }
                                             article.listImage?.let { image ->
                                                 ArticleThumbnail(
@@ -446,6 +475,8 @@ private fun ReaderApp(
                                     onAppearance = { showAppearance = true },
                                     readingFeeds = readingFeeds,
                                     setReadingMode = setReadingMode,
+                                    marks = marks,
+                                    toggle = ::toggle,
                                     pages = pages,
                                     initialId = active,
                                     modifier = Modifier.weight(if (wide) 0.58f else 1f),
@@ -587,7 +618,7 @@ private fun ReaderApp(
                 manage {
                     onSubscriptionsChanged { unsubscribe(subscription.id) }
                     errors = errors - subscription.id
-                    if (feed?.id == subscription.id) selectFeed(remaining.firstOrNull()?.id)
+                    if (collection == null && feed?.id == subscription.id) selectFeed(remaining.firstOrNull()?.id)
                 }
             },
         )
@@ -643,6 +674,8 @@ private fun ArticleReader(
     onAppearance: () -> Unit,
     readingFeeds: Set<String>,
     setReadingMode: (String, Boolean) -> Unit,
+    marks: Set<ArticleMark>,
+    toggle: (String, CollectionKind) -> Unit,
     pages: List<Article>,
     initialId: String,
     modifier: Modifier,
@@ -756,6 +789,7 @@ private fun ArticleReader(
                 enabled = !showingWebPage && pager.currentPage > 0,
                 onClick = { scope.launch { pager.animateScrollToPage((pager.currentPage - 1).coerceAtLeast(0)) } },
             ) { Text("Previous") }
+            ArticleMarks(article.id, marks, toggle)
             TextButton(onClick = onAppearance) { Text("Aa", Modifier.semantics { contentDescription = "Appearance" }) }
             TextButton(
                 enabled = article.id !in keepUnread,
