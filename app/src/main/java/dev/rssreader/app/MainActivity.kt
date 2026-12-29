@@ -776,7 +776,12 @@ private fun ArticleReader(
                     TextButton(onClick = { webArticleId = article.id }) { Text("Open web page") }
                 }
             }
-            HorizontalPager(state = pager, modifier = Modifier.weight(1f), key = { pages[it].id }) { page ->
+            HorizontalPager(
+                state = pager,
+                modifier = Modifier.weight(1f),
+                userScrollEnabled = false,
+                key = { pages[it].id },
+            ) { page ->
                 val item = pages[page]
                 val body by remember(dao, item.id) { dao.observeBody(item.id) }.collectAsState(null)
                 val content = if (item.feedId in readingFeeds || simplified[item.id] == true) {
