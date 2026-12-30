@@ -103,7 +103,8 @@ class ReaderDatabaseTest {
         dao.refresh(feed.id, listOf(story.copy(html = """<p title="hidden">HÄR &amp; <b>nu</b> 100%_</p>""")))
         assertEquals(listOf(id), dao.bodyMatches("här & nu 100%_").first())
         assertTrue(dao.bodyMatches("hidden").first().isEmpty())
-        assertTrue(story.matchesSearch("OLD STORY", emptySet()))
+        assertTrue(story.matchesSearch("old story", emptySet()))
+        assertTrue(story.copy(title = "İstanbul").matchesSearch("İstanbul".lowercase(), emptySet()))
         assertTrue(story.matchesSearch("här", setOf(id)))
         val marks = setOf(ArticleMark(id, CollectionKind.Starred))
         assertEquals(listOf(ArticleFilter.All, ArticleFilter.Read, ArticleFilter.Starred),

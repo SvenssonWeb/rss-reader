@@ -23,8 +23,8 @@ internal fun ArticleFilter.matches(id: String, read: Set<String>, marks: Set<Art
 }
 
 internal fun Article.matchesSearch(term: String, bodies: Set<String>) =
-    term.isEmpty() || id in bodies || title.contains(term, ignoreCase = true) ||
-        snippet.contains(term, ignoreCase = true)
+    term.isEmpty() || id in bodies || title.lowercase().contains(term) ||
+        snippet.lowercase().contains(term)
 
 internal data class Matches(val ids: Set<String> = emptySet(), val failed: Boolean = false)
 
