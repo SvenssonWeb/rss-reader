@@ -62,7 +62,12 @@ internal data class SearchBody(@PrimaryKey val articleId: String, val content: S
 
 // Use simple case mapping consistently, including dotted I and final sigma.
 internal fun String.searchKey(): String = buildString(length) {
-    for (ch in this@searchKey) append(ch.uppercaseChar().lowercaseChar())
+    var index = 0
+    while (index < this@searchKey.length) {
+        val point = this@searchKey.codePointAt(index)
+        appendCodePoint(Character.toLowerCase(Character.toUpperCase(point)))
+        index += Character.charCount(point)
+    }
 }
 
 internal fun searchableText(html: String): String {
