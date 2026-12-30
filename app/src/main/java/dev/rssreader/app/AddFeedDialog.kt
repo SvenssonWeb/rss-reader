@@ -1,6 +1,8 @@
 package dev.rssreader.app
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -21,31 +23,59 @@ internal fun AddFeedDialog(
     initialFolder: String?,
     adding: Boolean,
     error: String?,
-    onAdd: (String, String) -> Unit,
+    candidates: List<FeedCandidate>,
+    subscribed: Set<String>,
+    onEdit: () -> Unit,
+    onAdd: (String, String, Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var url by rememberSaveable { mutableStateOf("") }
     var folder by rememberSaveable { mutableStateOf(initialFolder ?: folders.firstOrNull()) }
     var newFolder by rememberSaveable { mutableStateOf("") }
+    var choice by rememberSaveable { mutableStateOf<String?>(null) }
+    val selected = candidates.firstOrNull { it.url == choice && it.url !in subscribed }
     val destination = folder ?: newFolder.trim()
 
+    val scroll = rememberScrollState()
+    LaunchedEffect(candidates) { if (candidates.isNotEmpty()) scroll.scrollTo(0) }
     AlertDialog(
         onDismissRequest = { if (!adding) onDismiss() },
         title = { Text("Add feed") },
         text = {
             Column(
-                Modifier.verticalScroll(rememberScrollState()),
+                Modifier.verticalScroll(scroll),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 OutlinedTextField(
                     value = url,
-                    onValueChange = { url = it },
-                    label = { Text("RSS or Atom URL") },
+                    onValueChange = { url = it; choice = null; onEdit() },
+                    label = { Text("Website or feed URL") },
                     singleLine = true,
                     enabled = !adding,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                     modifier = Modifier.fillMaxWidth(),
                 )
+                if (adding) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (error != null) Text(error, color = MaterialTheme.colorScheme.error)
+                if (candidates.isNotEmpty()) {
+                    val allSubscribed = candidates.all { it.url in subscribed }
+                    Text(if (allSubscribed) "Already subscribed to all feeds on this page." else "Choose a feed",
+                        style = MaterialTheme.typography.titleSmall)
+                    LazyColumn(Modifier.heightIn(max = 220.dp).selectableGroup()) {
+                        items(candidates, key = { it.url }) { candidate ->
+                            val existing = candidate.url in subscribed
+                            val label = buildString {
+                                append(candidate.format)
+                                if (candidate.title.isNotBlank()) append(" · ").append(candidate.title)
+                                if (existing) append(" · Already subscribed")
+                                append('\n').append(candidate.url)
+                            }
+                            FolderOption(label, selected == candidate, !existing && !adding) {
+                                choice = candidate.url
+                            }
+                        }
+                    }
+                }
                 Text("Folder", style = MaterialTheme.typography.titleSmall)
                 Column(Modifier.selectableGroup()) {
                     folders.forEach { name ->
@@ -63,15 +93,14 @@ internal fun AddFeedDialog(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
-                if (adding) LinearProgressIndicator(Modifier.fillMaxWidth())
-                if (error != null) Text(error, color = MaterialTheme.colorScheme.error)
             }
         },
         confirmButton = {
             TextButton(
-                enabled = !adding && url.isNotBlank() && destination.isNotBlank(),
-                onClick = { onAdd(url, destination) },
-            ) { Text("Subscribe") }
+                enabled = !adding && url.isNotBlank() && destination.isNotBlank() &&
+                    (candidates.isEmpty() || selected != null),
+                onClick = { onAdd(selected?.url ?: url, destination, selected != null) },
+            ) { Text(if (candidates.isEmpty()) "Find or subscribe" else "Subscribe") }
         },
         dismissButton = { TextButton(enabled = !adding, onClick = onDismiss) { Text("Cancel") } },
     )
