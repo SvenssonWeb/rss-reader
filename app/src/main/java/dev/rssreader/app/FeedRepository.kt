@@ -86,22 +86,29 @@ internal class FeedRepository(private val directory: File) {
     }
 
     suspend fun refresh(feed: FeedSource): List<Article> = withContext(Dispatchers.IO) {
-        val bytes = download(feed.url)
+        val bytes = download(feed.url).bytes
         parse(feed, parseFeedXml(bytes, feed.url))
     }
 
-    suspend fun subscribe(url: String, folder: String): Pair<FeedSource, List<Article>> = withContext(Dispatchers.IO) {
-        val bytes = download(url)
-        val root = parseFeedXml(bytes, url)
+    suspend fun lookup(url: String, folder: String): FeedLookup = withContext(Dispatchers.IO) {
+        val response = download(url)
+        identify(response.bytes, url, response.finalUrl, folder)
+    }
+
+    internal fun identify(bytes: ByteArray, url: String, finalUrl: String, folder: String): FeedLookup {
+        val root = feedRoot(bytes, finalUrl)
+            ?: return FeedLookup.Website(advertisedFeeds(bytes, finalUrl))
         val channel = root.child("channel") ?: root
         val name = Jsoup.parseBodyFragment(channel.field("title").orEmpty()).text()
             .ifBlank { URI(url).host }
         val feed = FeedSource(UUID.randomUUID().toString(), name, folder, url)
         val articles = parse(feed, root)
-        feed to articles
+        return FeedLookup.Direct(feed, articles)
     }
 
-    private fun download(url: String): ByteArray {
+    private data class Download(val bytes: ByteArray, val finalUrl: String)
+
+    private fun download(url: String): Download {
         val connection = URI(url).toURL().openConnection() as HttpURLConnection
         return try {
             connection.connectTimeout = 12_000
@@ -118,18 +125,21 @@ internal class FeedRepository(private val directory: File) {
                     if (output.size() + count > 5 * 1024 * 1024) throw IOException("Feed exceeds 5 MB")
                     output.write(buffer, 0, count)
                 }
-                output.toByteArray()
+                Download(output.toByteArray(), connection.url.toExternalForm())
             }
         } finally {
             connection.disconnect()
         }
     }
 
-    private fun parseFeedXml(bytes: ByteArray, url: String): Element {
+    private fun parseFeedXml(bytes: ByteArray, url: String): Element =
+        feedRoot(bytes, url) ?: throw IOException("Response is not an RSS or Atom feed")
+
+    private fun feedRoot(bytes: ByteArray, url: String): Element? {
         val document = bytes.inputStream().use { Jsoup.parse(it, null, url, Parser.xmlParser()) }
         val root = document.children().firstOrNull()
         if (root == null || root.tagName().substringAfter(':').lowercase() !in setOf("rss", "feed", "rdf")) {
-            throw IOException("Response is not an RSS or Atom feed")
+            return null
         }
         return root
     }

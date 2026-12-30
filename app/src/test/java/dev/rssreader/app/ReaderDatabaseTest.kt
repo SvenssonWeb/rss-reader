@@ -197,6 +197,62 @@ class ReaderDatabaseTest {
         assertFalse(horizontalSwipe(5f, 60f))
     }
 
+    @Test fun websiteDiscoveryResolvesLinksAndOnlyAddsTheChosenFeed() = runBlocking {
+        cache("xkcd")
+        dao.initialize(prefs, repo)
+        val old = dao.history("xkcd").first().single().article.id
+        dao.markRead(listOf(ReadArticle(old)))
+        CollectionKind.entries.forEach { dao.toggleMark(old, it) }
+        val library = dao.library()
+        val page = """
+            <html><head><base href="../feeds/">
+              <link rel="ALTERNATE" type="application/rss+xml" href="https://xkcd.com/rss.xml"/>
+              <link rel="alternate other" type="Application/Atom+XML; charset=utf-8"
+                  href="news?lang=sv&amp;full=1" title="News &amp; reviews">
+              <link rel="alternate" type="application/atom+xml" href="./news?lang=sv&amp;full=1#dup">
+              <link rel="alternate" type="application/rss+xml" href="//other.org/feed">
+            </head></html>
+        """.toByteArray()
+        val result = repo.identify(page, "https://short.org/", "https://example.org/blog/posts/", "News") as FeedLookup.Website
+        assertEquals(listOf(
+            FeedCandidate("https://xkcd.com/rss.xml", "RSS", ""),
+            FeedCandidate("https://example.org/blog/feeds/news?lang=sv&full=1", "Atom", "News & reviews"),
+            FeedCandidate("https://other.org/feed", "RSS", ""),
+        ), result.candidates)
+        assertEquals(library, dao.library())
+        val url = result.candidates[1].url
+        val atom = """<feed xmlns="http://www.w3.org/2005/Atom"><title>Updates</title>
+            <entry><id>one</id><title>First</title><summary>Test</summary></entry></feed>"""
+        val chosen = repo.identify(atom.toByteArray(), url, url, "News") as FeedLookup.Direct
+        dao.subscribe(chosen.feed, chosen.articles)
+        assertThrows(IllegalArgumentException::class.java) { dao.subscribe(chosen.feed.copy(id = "dup"), emptyList()) }
+        db.close()
+        open()
+        dao.initialize(prefs, repo)
+        assertEquals(library.feeds + chosen.feed, dao.library().feeds)
+        assertEquals("First", dao.history(chosen.feed.id).first().single().article.title)
+        assertTrue(dao.history("xkcd").first().single().isRead)
+        assertEquals(CollectionKind.entries.map { ArticleMark(old, it) }.toSet(), dao.marks().first().toSet())
+    }
+
+    @Test fun discoveryRejectsInvalidLinksAndPreservesDirectRss() {
+        val url = "https://example.org/"
+        assertEquals(url, subscriptionUrl(" Example.org "))
+        assertNull(subscriptionUrl("file:///data/app"))
+        assertNull(subscriptionUrl("not a website"))
+        val page = """
+            <link rel="alternate" type="application/rss+xml" href="javascript:alert(1)">
+            <link rel="alternate" type="application/rss+xml" href="https://user:pass@example.org/rss">
+            <link rel="alternate" type="application/atom+xml" href="#fragment">
+            <link rel="alternate" type="text/html" href="/page">
+            <link rel="stylesheet" type="application/rss+xml" href="/style">
+            <link rel="alternate" type="application/rss+xml" href="/">
+        """.toByteArray()
+        assertEquals(emptyList<FeedCandidate>(), (repo.identify(page, url, url, "News") as FeedLookup.Website).candidates)
+        val rss = "<rss><channel><title>News</title></channel></rss>"
+        assertEquals("News", (repo.identify(rss.toByteArray(), url, url, "News") as FeedLookup.Direct).feed.name)
+    }
+
     private fun checkUpgrade(version: Int) = runBlocking {
         db.close()
         val schema = JSONObject(File("schemas/dev.rssreader.app.ReaderDatabase/$version.json").readText())

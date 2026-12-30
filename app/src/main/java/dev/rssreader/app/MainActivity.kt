@@ -62,6 +62,7 @@ private val writes = CoroutineScope(SupervisorJob() + storage)
 
 // Keep potentially long paging sessions across rotation without putting them in a Bundle.
 internal class ReadingSession : ViewModel() {
+    var discovered by mutableStateOf<List<FeedCandidate>>(emptyList())
     var opmlPreview by mutableStateOf<Pair<OpmlDocument, OpmlImport>?>(null)
     var ids by mutableStateOf<List<String>>(emptyList())
     var kept by mutableStateOf<Set<String>>(emptySet())
@@ -600,11 +601,14 @@ private fun ReaderApp(
             initialFolder = feed?.category,
             adding = addingFeed,
             error = addFeedError,
-            onDismiss = { showAddFeed = false },
-            onAdd = { input, folder ->
-                val url = normalizeFeedUrl(input)
+            candidates = readingSession.discovered,
+            subscribed = remember(subscriptions) { subscriptions.mapNotNull { normalizeFeedUrl(it.url) }.toSet() },
+            onEdit = { readingSession.discovered = emptyList(); addFeedError = null },
+            onDismiss = { readingSession.discovered = emptyList(); showAddFeed = false },
+            onAdd = { input, folder, fromWebsite ->
+                val url = subscriptionUrl(input)
                 when {
-                    url == null -> addFeedError = "Enter a valid RSS or Atom URL."
+                    url == null -> addFeedError = "Enter a valid website or feed URL."
                     subscriptions.any { normalizeFeedUrl(it.url) == url } ->
                         addFeedError = "You’re already subscribed to this feed."
                     else -> {
@@ -613,15 +617,24 @@ private fun ReaderApp(
                         scope.launch {
                             try {
                                 val destination = categories.keys.firstOrNull { it.equals(folder, ignoreCase = true) } ?: folder
-                                val (subscription, articles) = repository.subscribe(url, destination)
-                                onSubscriptionsChanged { subscribe(subscription, articles) }
-                                expandedCategories = expandedCategories + destination
-                                showAddFeed = false
-                                selectFeed(subscription.id)
+                                when (val result = repository.lookup(url, destination)) {
+                                    is FeedLookup.Website -> when {
+                                        fromWebsite -> addFeedError = "This link did not return a feed. Choose another link."
+                                        result.candidates.isEmpty() -> addFeedError = "No RSS or Atom feeds found. Try a direct feed URL."
+                                        else -> readingSession.discovered = result.candidates
+                                    }
+                                    is FeedLookup.Direct -> {
+                                        onSubscriptionsChanged { subscribe(result.feed, result.articles) }
+                                        expandedCategories = expandedCategories + destination
+                                        readingSession.discovered = emptyList()
+                                        showAddFeed = false
+                                        selectFeed(result.feed.id)
+                                    }
+                                }
                             } catch (error: CancellationException) {
                                 throw error
                             } catch (_: Exception) {
-                                addFeedError = "Couldn’t load an RSS or Atom feed at this URL."
+                                addFeedError = "Couldn’t load this website or feed. Check the URL and try again."
                             } finally {
                                 addingFeed = false
                             }
