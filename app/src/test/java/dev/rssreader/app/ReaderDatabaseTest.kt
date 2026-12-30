@@ -126,6 +126,45 @@ class ReaderDatabaseTest {
         assertTrue(dao.bodyMatches("updated").first().isEmpty())
     }
 
+    @Test fun sortingSurvivesRestartWithoutReorderingSubscriptionsOrChangingArticleState() = runBlocking {
+        cache("xkcd")
+        val feed = dao.initialize(prefs, repo).single { it.id == "xkcd" }
+        val library = dao.library()
+        val story = repo.legacyCache(feed).single()
+        val undated = story.copy(id = "undated", published = null, title = "Alpha")
+        val older = story.copy(id = "older", published = story.published!!.minusSeconds(10), title = "zulu")
+        dao.refresh(feed.id, listOf(undated, older))
+        dao.markRead(listOf(ReadArticle(story.id)))
+        CollectionKind.entries.forEach { dao.toggleMark(story.id, it) }
+        val history = dao.history(feed.id).first()
+        val articles = history.map { it.article }
+        val newest = listOf(story.id, older.id, undated.id)
+        assertEquals(newest, ArticleOrder.NEWEST.arrange(articles).map { it.id })
+        assertEquals(listOf(older.id, story.id, undated.id), ArticleOrder.OLDEST.arrange(articles).map { it.id })
+        assertEquals(listOf(undated.id, story.id, older.id), ArticleOrder.TITLE.arrange(articles).map { it.id })
+        val mixed = articles.map { it.copy(feed = if (it.id == story.id) "Zulu" else "alpha") }
+        assertEquals(listOf(older.id, undated.id, story.id), ArticleOrder.FEED.arrange(mixed).map { it.id })
+        assertEquals(newest, readerPages(newest, ArticleOrder.OLDEST.arrange(articles), story.id).map { it.id })
+        val feeds = listOf(feed.copy(name = "Zulu"), feed.copy(name = "alpha", id = "a"))
+        assertEquals(feeds.reversed(), FeedOrder.NAME.arrange(feeds))
+        assertEquals(feeds, FeedOrder.REVERSE.arrange(feeds.reversed()))
+        assertEquals(feeds, FeedOrder.ORIGINAL.arrange(feeds))
+        prefs.edit().putString("selected_feed", feed.id).apply()
+        val sorting = Sorting(FeedOrder.NAME, ArticleOrder.OLDEST)
+        sorting.save(prefs)
+        db.close()
+        open()
+        dao.initialize(prefs, repo)
+        assertEquals(sorting, Sorting.load(prefs.all))
+        assertEquals(feed.id, prefs.getString("selected_feed", null))
+        assertEquals(library, dao.library())
+        assertEquals(history, dao.history(feed.id).first())
+        assertEquals(CollectionKind.entries.map { ArticleMark(story.id, it) }.toSet(), dao.marks().first().toSet())
+        Sorting().save(prefs)
+        assertEquals(Sorting(), Sorting.load(prefs.all))
+        assertEquals(Sorting(), Sorting.load(mapOf("feed_order" to 123, "article_order" to "removed")))
+    }
+
     private fun checkUpgrade(version: Int) = runBlocking {
         db.close()
         val schema = JSONObject(File("schemas/dev.rssreader.app.ReaderDatabase/$version.json").readText())
