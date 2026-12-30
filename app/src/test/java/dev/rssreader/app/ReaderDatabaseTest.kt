@@ -165,6 +165,38 @@ class ReaderDatabaseTest {
         assertEquals(Sorting(), Sorting.load(mapOf("feed_order" to 123, "article_order" to "removed")))
     }
 
+    @Test fun swipeSettingsDefaultOffAndPreserveLibraryAndReadingState() = runBlocking {
+        assertEquals(RowSwipes(), RowSwipes.load(mapOf("row_left" to 123, "row_right" to "removed")))
+        cache("xkcd")
+        dao.initialize(prefs, repo)
+        val library = dao.library()
+        val id = dao.history("xkcd").first().single().article.id
+        dao.markRead(listOf(ReadArticle(id)))
+        dao.toggleMark(id, CollectionKind.Saved)
+        val settings = RowSwipes(SwipeAction.STAR, SwipeAction.KEEP)
+        settings.save(prefs)
+        db.close()
+        open()
+        dao.initialize(prefs, repo)
+        val restored = RowSwipes.load(prefs.all)
+        assertEquals(SwipeAction.STAR, restored.direction(-80f))
+        assertEquals(SwipeAction.KEEP, restored.direction(80f))
+        assertEquals(library, dao.library())
+        assertTrue(dao.history("xkcd").first().single().isRead)
+        assertEquals(listOf(ArticleMark(id, CollectionKind.Saved)), dao.marks().first())
+        RowSwipes().save(prefs)
+        assertEquals(RowSwipes(), RowSwipes.load(prefs.all))
+    }
+
+    @Test fun swipeRequiresHorizontalDistanceAndOriginalDirection() {
+        assertTrue(swipeReady(-10f, -72f, 4f, 72f))
+        assertTrue(swipeReady(10f, 100f, -10f, 72f))
+        assertFalse(swipeReady(10f, 71f, 0f, 72f))
+        assertFalse(swipeReady(10f, -90f, 0f, 72f))
+        assertFalse(swipeReady(10f, 95f, 100f, 72f))
+        assertFalse(horizontalSwipe(5f, 60f))
+    }
+
     private fun checkUpgrade(version: Int) = runBlocking {
         db.close()
         val schema = JSONObject(File("schemas/dev.rssreader.app.ReaderDatabase/$version.json").readText())
