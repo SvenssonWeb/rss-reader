@@ -254,7 +254,7 @@ private fun ReaderApp(
     var filter by rememberSaveable { mutableStateOf(ArticleFilter.All) }
     var retry by remember { mutableIntStateOf(0) }
     val allSources = searching && everywhere
-    val term = if (searching) query.trim().lowercase() else ""
+    val term = if (searching) query.trim().searchKey() else ""
     val matches = searchBodies(dao, term, retry)
     val loadedHistory = key(feed?.id, collection, allSources) {
         val kind = collection

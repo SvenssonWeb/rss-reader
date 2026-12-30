@@ -60,7 +60,21 @@ internal val marksMigration = object : Migration(3, 4) {
 ])
 internal data class SearchBody(@PrimaryKey val articleId: String, val content: String)
 
-internal fun searchableText(html: String) = Jsoup.parseBodyFragment(html).text().lowercase()
+// Use simple case mapping consistently, including dotted I and final sigma.
+internal fun String.searchKey(): String = buildString(length) {
+    for (ch in this@searchKey) append(ch.uppercaseChar().lowercaseChar())
+}
+
+internal fun searchableText(html: String): String {
+    val document = Jsoup.parseBodyFragment(html)
+    return buildString {
+        append(document.text())
+        // The reader also shows image titles and alternative text in View caption.
+        for (image in document.select("img[src]")) {
+            append('\n').append(image.attr("title")).append('\n').append(image.attr("alt"))
+        }
+    }.searchKey()
+}
 
 internal data class IndexedArticle(val article: Article, val body: SearchBody)
 internal fun prepareArticles(rows: List<Article>) =
