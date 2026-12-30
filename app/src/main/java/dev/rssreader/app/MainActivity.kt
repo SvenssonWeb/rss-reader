@@ -177,6 +177,8 @@ private fun ReaderApp(
     var sessionNumber by rememberSaveable { mutableIntStateOf(0) }
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
     val keepUnread = readingSession.kept
+    var swipes by remember { mutableStateOf(RowSwipes.load(preferences.all)) }
+    var showSwipes by rememberSaveable { mutableStateOf(false) }
     var sorting by remember { mutableStateOf(Sorting.load(preferences.all)) }
     var showSorting by rememberSaveable { mutableStateOf(false) }
     val categories = remember(subscriptions, folders, sorting.feeds) {
@@ -296,6 +298,12 @@ private fun ReaderApp(
 
     var appearance by remember { mutableStateOf(Appearance.load(preferences.all)) }
     var showAppearance by rememberSaveable { mutableStateOf(false) }
+    if (showSwipes) {
+        SwipeSettings(swipes, change = {
+            swipes = it
+            it.save(preferences)
+        }, close = { showSwipes = false })
+    }
     if (showSorting) {
         SortingDialog(sorting, change = { next ->
             if (next.articles != sorting.articles) listState.requestScrollToItem(0)
@@ -310,12 +318,29 @@ private fun ReaderApp(
         }, close = { showAppearance = false })
     }
 
+    fun rowAction(id: String, action: SwipeAction) {
+        when (action) {
+            SwipeAction.OFF -> Unit
+            SwipeAction.STAR -> toggle(id, CollectionKind.Starred)
+            SwipeAction.SAVE -> toggle(id, CollectionKind.Saved)
+            SwipeAction.KEEP -> {
+                readingSession.kept = readingSession.kept + id
+                saveReadState { markUnread(id) }
+            }
+            SwipeAction.READ -> {
+                readingSession.kept = readingSession.kept - id
+                saveReadState {
+                    if (id in read) markUnread(id) else markRead(listOf(ReadArticle(id)))
+                }
+            }
+        }
+    }
+
     fun open(article: Article) {
         readingSession.ids = visible.map { it.id }
         sessionNumber++
-        readingSession.kept = emptySet()
         selected = article.id
-        saveReadState { markRead(listOf(ReadArticle(article.id))) }
+        if (article.id !in keepUnread) saveReadState { markRead(listOf(ReadArticle(article.id))) }
     }
 
     fun selectFeed(id: String?, kind: CollectionKind? = null) {
@@ -402,6 +427,7 @@ private fun ReaderApp(
                                     }
                                     TextButton(onClick = { showSorting = true }) { Text("Sort") }
                                 }
+                                TextButton(onClick = { showSwipes = true }) { Text("Swipe actions") }
                                 TextButton(onClick = {
                                     openBrowser(context, "https://svenssonweb.github.io/rss-reader/privacy.html")
                                 }, shape = RectangleShape) {
@@ -477,9 +503,10 @@ private fun ReaderApp(
                                 }
                                 LazyColumn(Modifier.weight(1f), state = listState) {
                                     items(visible, key = { it.id }) { article ->
-                                        Row(
-                                            Modifier.fillMaxWidth().clickable { open(article) }.padding(start = 12.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
+                                        SwipeRow(
+                                            settings = swipes,
+                                            perform = { rowAction(article.id, it) },
+                                            open = { open(article) },
                                         ) {
                                             Column(Modifier.weight(1f).padding(vertical = appearance.density.padding.dp)) {
                                                 Text(
@@ -508,10 +535,7 @@ private fun ReaderApp(
                                                 )
                                             }
                                             TextButton(onClick = {
-                                                saveReadState {
-                                                    if (article.id in read) markUnread(article.id)
-                                                    else markRead(listOf(ReadArticle(article.id)))
-                                                }
+                                                rowAction(article.id, SwipeAction.READ)
                                             }) { Text(if (article.id in read) "Unread" else "Read") }
                                         }
                                         HorizontalDivider()
@@ -521,6 +545,7 @@ private fun ReaderApp(
                                     TextButton(
                                         enabled = visible.any { it.id !in read },
                                         onClick = {
+                                            readingSession.kept = readingSession.kept - visible.map { it.id }.toSet()
                                             saveReadState { markRead(visible.map { ReadArticle(it.id) }) }
                                         },
                                     ) { Text(if (searching) "Mark results read" else "Mark all read") }
@@ -547,10 +572,7 @@ private fun ReaderApp(
                                         selected = id
                                         if (id !in keepUnread && id !in read) saveReadState { markRead(listOf(ReadArticle(id))) }
                                     },
-                                    onKeepUnread = { id ->
-                                        readingSession.kept = keepUnread + id
-                                        saveReadState { markUnread(id) }
-                                    },
+                                    onKeepUnread = { id -> rowAction(id, SwipeAction.KEEP) },
                                     keepUnread = keepUnread,
                                 )
                             }
