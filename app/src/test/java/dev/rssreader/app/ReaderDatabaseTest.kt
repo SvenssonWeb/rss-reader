@@ -108,6 +108,8 @@ class ReaderDatabaseTest {
             assertTrue(story.copy(title = "İstanbul").matchesSearch(term.searchKey(), emptySet()))
             assertTrue(searchableText("<p>İstanbul</p>").contains(term.searchKey()))
         }
+        assertEquals("𐐨", searchableText("<p>𐐀</p>"))
+        assertTrue(story.copy(title = "𐐀").matchesSearch("𐐨", emptySet()))
         val comic = searchableText("""<img src="comic.png" title="Tiny slits" alt="Observatory">""")
         assertTrue("tiny slits" in comic && "observatory" in comic)
         assertFalse("comic.png" in comic)
