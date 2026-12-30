@@ -69,7 +69,7 @@ internal fun AppearanceDialog(value: Appearance, change: (Appearance) -> Unit, c
 }
 
 @Composable
-private fun <T> Choices(title: String, options: List<T>, selected: T, label: (T) -> String, choose: (T) -> Unit) {
+internal fun <T> Choices(title: String, options: List<T>, selected: T, label: (T) -> String, choose: (T) -> Unit) {
     Text(title, Modifier.padding(vertical = 8.dp), style = MaterialTheme.typography.titleSmall)
     Column(Modifier.selectableGroup()) {
         options.forEach { option ->

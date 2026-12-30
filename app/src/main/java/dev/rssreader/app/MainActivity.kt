@@ -177,9 +177,11 @@ private fun ReaderApp(
     var sessionNumber by rememberSaveable { mutableIntStateOf(0) }
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
     val keepUnread = readingSession.kept
-    val categories = remember(subscriptions, folders) {
+    var sorting by remember { mutableStateOf(Sorting.load(preferences.all)) }
+    var showSorting by rememberSaveable { mutableStateOf(false) }
+    val categories = remember(subscriptions, folders, sorting.feeds) {
         val grouped = subscriptions.groupBy { it.category }
-        folders.associateWith { grouped[it].orEmpty() }
+        folders.associateWith { sorting.feeds.arrange(grouped[it].orEmpty()) }
     }
     var creatingFolder by rememberSaveable { mutableStateOf(false) }
     var managingFolder by rememberSaveable { mutableStateOf<String?>(null) }
@@ -266,7 +268,8 @@ private fun ReaderApp(
         }
     }
     val history = loadedHistory.orEmpty()
-    val source = remember(history) { history.map { it.article } }
+    val articles = remember(history) { history.map { it.article } }
+    val source = remember(articles, sorting.articles) { sorting.articles.arrange(articles) }
     val read = remember(history) { history.filter { it.isRead }.mapTo(hashSetOf()) { it.article.id } }
     val sourceName = if (allSources) "All sources" else collection?.name ?: feed?.name ?: "No subscriptions"
     val visible = remember(source, searching, collection, unreadOnly, read, filter, marks, term, matches) {
@@ -293,6 +296,13 @@ private fun ReaderApp(
 
     var appearance by remember { mutableStateOf(Appearance.load(preferences.all)) }
     var showAppearance by rememberSaveable { mutableStateOf(false) }
+    if (showSorting) {
+        SortingDialog(sorting, change = { next ->
+            if (next.articles != sorting.articles) listState.requestScrollToItem(0)
+            sorting = next
+            next.save(preferences)
+        }, close = { showSorting = false })
+    }
     if (showAppearance) {
         AppearanceDialog(appearance, change = {
             appearance = it
@@ -386,8 +396,11 @@ private fun ReaderApp(
                                     }
                                 }
                                 OpmlActions(dao, readingSession, onSubscriptionsChanged) { refreshRequest++ }
-                                TextButton(onClick = { showAppearance = true }, shape = RectangleShape) {
-                                    Text("Appearance")
+                                Row {
+                                    TextButton(onClick = { showAppearance = true }, shape = RectangleShape) {
+                                        Text("Appearance")
+                                    }
+                                    TextButton(onClick = { showSorting = true }) { Text("Sort") }
                                 }
                                 TextButton(onClick = {
                                     openBrowser(context, "https://svenssonweb.github.io/rss-reader/privacy.html")
@@ -504,12 +517,15 @@ private fun ReaderApp(
                                         HorizontalDivider()
                                     }
                                 }
-                                TextButton(
-                                    enabled = visible.any { it.id !in read },
-                                    onClick = {
-                                        saveReadState { markRead(visible.map { ReadArticle(it.id) }) }
-                                    },
-                                ) { Text(if (searching) "Mark results read" else "Mark all read") }
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    TextButton(
+                                        enabled = visible.any { it.id !in read },
+                                        onClick = {
+                                            saveReadState { markRead(visible.map { ReadArticle(it.id) }) }
+                                        },
+                                    ) { Text(if (searching) "Mark results read" else "Mark all read") }
+                                    TextButton(onClick = { showSorting = true }) { Text("Sort") }
+                                }
                             }
                         }
                         if (wide) VerticalDivider()
