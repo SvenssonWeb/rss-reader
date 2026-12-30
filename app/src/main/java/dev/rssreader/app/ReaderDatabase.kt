@@ -62,6 +62,10 @@ internal data class SearchBody(@PrimaryKey val articleId: String, val content: S
 
 internal fun searchableText(html: String) = Jsoup.parseBodyFragment(html).text().lowercase()
 
+internal data class IndexedArticle(val article: Article, val body: SearchBody)
+internal fun prepareArticles(rows: List<Article>) =
+    rows.map { IndexedArticle(it, SearchBody(it.id, searchableText(it.html))) }
+
 internal val searchMigration = object : Migration(4, 5) {
     override fun migrate(db: SupportSQLiteDatabase) {
         db.execSQL("""CREATE TABLE search_bodies (articleId TEXT NOT NULL PRIMARY KEY, content TEXT NOT NULL,
@@ -93,10 +97,9 @@ internal abstract class ReaderDao {
     @Upsert protected abstract fun storeRows(rows: List<Article>)
     @Upsert protected abstract fun storeBody(row: SearchBody)
 
-    @Transaction
-    open fun storeArticles(rows: List<Article>) {
-        storeRows(rows)
-        rows.forEach { storeBody(SearchBody(it.id, searchableText(it.html))) }
+    private fun storeArticles(rows: List<IndexedArticle>) {
+        storeRows(rows.map { it.article })
+        rows.forEach { storeBody(it.body) }
     }
 
     // Only upgraded libraries need backfilling. Keep transactions short and HTML out of list cursors.
@@ -185,12 +188,14 @@ internal abstract class ReaderDao {
         WHERE a.feedId = :feedId AND m.kind = 'Saved'""")
     protected abstract fun savedIds(feedId: String): List<String>
 
+    fun refresh(feedId: String, articles: List<Article>) = refreshPrepared(feedId, prepareArticles(articles))
+
     @Transaction
-    open fun refresh(feedId: String, articles: List<Article>) {
+    open fun refreshPrepared(feedId: String, articles: List<IndexedArticle>) {
         // A slow response must not recreate history after unsubscribe.
         if (subscribed(feedId)) {
             val pinned = savedIds(feedId).toHashSet()
-            storeArticles(articles.filterNot { it.id in pinned })
+            storeArticles(articles.filterNot { it.article.id in pinned })
         }
     }
 
@@ -322,7 +327,7 @@ internal abstract class ReaderDao {
         require(existing.none { normalizeFeedUrl(it.feed.url) == normalizeFeedUrl(feed.url) })
         ensureFolder(feed.category)
         insertSubscriptions(listOf(Subscription((existing.lastOrNull()?.position ?: -1) + 1, feed)))
-        storeArticles(initial)
+        storeArticles(prepareArticles(initial))
     }
 
     @Transaction
@@ -344,7 +349,7 @@ internal abstract class ReaderDao {
                     if (!skipBrokenCaches) throw error
                     continue
                 }
-                storeArticles(articles)
+                storeArticles(prepareArticles(articles))
             }
             markRead(prefs.getStringSet("read", emptySet()).orEmpty().map(::ReadArticle))
             finishImport(CompletedImport())

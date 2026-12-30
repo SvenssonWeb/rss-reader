@@ -230,8 +230,11 @@ private fun ReaderApp(
         subscriptions.map { subscription ->
             async {
                 try {
-                    val updated = downloads.withPermit { repository.refresh(subscription) }
-                    withContext(storage) { dao.refresh(subscription.id, updated) }
+                    downloads.withPermit {
+                        val updated = repository.refresh(subscription)
+                        val prepared = withContext(Dispatchers.Default) { prepareArticles(updated) }
+                        withContext(storage) { dao.refreshPrepared(subscription.id, prepared) }
+                    }
                 } catch (error: CancellationException) {
                     throw error
                 } catch (_: Exception) {
