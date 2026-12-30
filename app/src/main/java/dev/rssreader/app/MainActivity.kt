@@ -245,9 +245,18 @@ private fun ReaderApp(
     fun toggle(id: String, kind: CollectionKind) {
         saveReadState { toggleMark(id, kind) }
     }
-    val loadedHistory = key(feed?.id, collection) {
+    var searching by rememberSaveable { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var everywhere by rememberSaveable { mutableStateOf(false) }
+    var filter by rememberSaveable { mutableStateOf(ArticleFilter.All) }
+    var retry by remember { mutableIntStateOf(0) }
+    val allSources = searching && everywhere
+    val term = if (searching) query.trim().lowercase() else ""
+    val matches = searchBodies(dao, term, retry)
+    val loadedHistory = key(feed?.id, collection, allSources) {
         val kind = collection
-        if (kind != null) remember(dao, kind) { dao.collection(kind) }.collectAsState(null).value
+        if (allSources) remember(dao) { dao.history(null) }.collectAsState(null).value
+        else if (kind != null) remember(dao, kind) { dao.collection(kind) }.collectAsState(null).value
         else {
             val id = feed?.id
             if (id == null) emptyList() else remember(dao, id) { dao.history(id) }.collectAsState(null).value
@@ -256,8 +265,22 @@ private fun ReaderApp(
     val history = loadedHistory.orEmpty()
     val source = remember(history) { history.map { it.article } }
     val read = remember(history) { history.filter { it.isRead }.mapTo(hashSetOf()) { it.article.id } }
-    val sourceName = collection?.name ?: feed?.name ?: "No subscriptions"
-    val visible = source.filter { collection != null || !unreadOnly || it.id !in read }
+    val sourceName = if (allSources) "All sources" else collection?.name ?: feed?.name ?: "No subscriptions"
+    val visible = remember(source, searching, collection, unreadOnly, read, filter, marks, term, matches) {
+        if (!searching) source.filter { collection != null || !unreadOnly || it.id !in read }
+        else if (matches == null || matches.failed) emptyList()
+        else source.filter { filter.matches(it.id, read, marks) && it.matchesSearch(term, matches.ids) }
+    }
+    fun closeSearch() {
+        searching = false
+        query = ""
+        everywhere = false
+        filter = ArticleFilter.All
+        selected = null
+    }
+    LaunchedEffect(searching, term, filter, allSources, matches != null) {
+        if (searching && matches != null) listState.scrollToItem(0)
+    }
     val pages = remember(session, source, selected) { readerPages(session, source, selected) }
     // A collection can shrink while its reader is open, including after process death.
     val active = selected?.takeIf { id -> pages.any { it.id == id } }
@@ -283,6 +306,7 @@ private fun ReaderApp(
     }
 
     fun selectFeed(id: String?, kind: CollectionKind? = null) {
+        if (searching) closeSearch()
         if (feed?.id != id || collection != kind) {
             collection = kind
             feedId = id
@@ -296,7 +320,7 @@ private fun ReaderApp(
 
     // At the list with the drawer open, let Android handle Back normally.
     BackHandler(active != null || !drawer.isOpen) {
-        if (active != null) selected = null else scope.launch { drawer.open() }
+        if (active != null) selected = null else if (searching) closeSearch() else scope.launch { drawer.open() }
     }
     Surface(Modifier.fillMaxSize()) {
         BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()) {
@@ -313,8 +337,16 @@ private fun ReaderApp(
                         TextButton(onClick = { refreshRequest++ }, enabled = !refreshing, shape = RectangleShape) {
                             Text("Refresh")
                         }
-                        if (collection == null) TextButton(onClick = { unreadOnly = !unreadOnly }, shape = RectangleShape) {
+                        if (!searching && collection == null) TextButton(onClick = { unreadOnly = !unreadOnly }, shape = RectangleShape) {
                             Text(if (unreadOnly) "Unread" else "All")
+                        }
+                        if (!searching) IconButton(onClick = { searching = true }) {
+                            val tint = MaterialTheme.colorScheme.onSurface
+                            androidx.compose.foundation.Canvas(Modifier.size(24.dp).semantics { contentDescription = "Search" }) {
+                                val center = androidx.compose.ui.geometry.Offset(size.width * .42f, size.height * .42f)
+                                drawCircle(tint, size.width * .28f, center, style = androidx.compose.ui.graphics.drawscope.Stroke(2.dp.toPx()))
+                                drawLine(tint, center * 1.47f, center * 2.1f, 2.dp.toPx())
+                            }
                         }
                     }
                     HorizontalDivider()
@@ -399,9 +431,13 @@ private fun ReaderApp(
                     Row(Modifier.fillMaxSize()) {
                         if (wide || active == null) {
                             Column(Modifier.weight(if (wide) 0.42f else 1f).fillMaxHeight()) {
-                                if (refreshing) LinearProgressIndicator(Modifier.fillMaxWidth())
+                                if (searching) SearchControls(
+                                    query, { query = it }, everywhere, { selected = null; everywhere = it },
+                                    filter, { filter = it }, ::closeSearch,
+                                )
+                                if (refreshing || matches == null) LinearProgressIndicator(Modifier.fillMaxWidth())
                                 val sourceErrors = listOfNotNull(feed?.takeIf { collection == null && it.id in errors }?.name)
-                                if (sourceErrors.isNotEmpty()) {
+                                if (!searching && sourceErrors.isNotEmpty()) {
                                     Text(
                                         "Couldn’t refresh ${sourceErrors.joinToString()}",
                                         Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -409,7 +445,13 @@ private fun ReaderApp(
                                         style = MaterialTheme.typography.bodySmall,
                                     )
                                 }
-                                if (collection != null && visible.isEmpty()) {
+                                if (searching) {
+                                    when {
+                                        matches == null || loadedHistory == null -> Text("Searching…", Modifier.padding(12.dp))
+                                        matches.failed -> TextButton(onClick = { retry++ }) { Text("Search failed. Retry") }
+                                        visible.isEmpty() -> Text("No matching articles. Try another term, source or filter.", Modifier.padding(12.dp))
+                                    }
+                                } else if (collection != null && visible.isEmpty()) {
                                     Text("No ${collection?.name?.lowercase()} articles", Modifier.padding(20.dp))
                                 } else if (collection == null && feed == null) {
                                     Text("No subscriptions", Modifier.padding(20.dp))
@@ -460,11 +502,11 @@ private fun ReaderApp(
                                     }
                                 }
                                 TextButton(
-                                    enabled = source.any { it.id !in read },
+                                    enabled = visible.any { it.id !in read },
                                     onClick = {
-                                        saveReadState { markRead(source.map { ReadArticle(it.id) }) }
+                                        saveReadState { markRead(visible.map { ReadArticle(it.id) }) }
                                     },
-                                ) { Text("Mark all read") }
+                                ) { Text(if (searching) "Mark results read" else "Mark all read") }
                             }
                         }
                         if (wide) VerticalDivider()

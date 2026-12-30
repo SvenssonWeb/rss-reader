@@ -1,5 +1,6 @@
 package dev.rssreader.app
 
+import org.jsoup.Jsoup
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.room.*
@@ -54,6 +55,20 @@ internal val marksMigration = object : Migration(3, 4) {
     }
 }
 
+@Entity(tableName = "search_bodies", foreignKeys = [
+    ForeignKey(entity = Article::class, parentColumns = ["id"], childColumns = ["articleId"], onDelete = ForeignKey.CASCADE)
+])
+internal data class SearchBody(@PrimaryKey val articleId: String, val content: String)
+
+internal fun searchableText(html: String) = Jsoup.parseBodyFragment(html).text().lowercase()
+
+internal val searchMigration = object : Migration(4, 5) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("""CREATE TABLE search_bodies (articleId TEXT NOT NULL PRIMARY KEY, content TEXT NOT NULL,
+            FOREIGN KEY(articleId) REFERENCES articles(id) ON UPDATE NO ACTION ON DELETE CASCADE)""")
+    }
+}
+
 @Entity(tableName = "imports")
 internal data class CompletedImport(@PrimaryKey val name: String = "preferences-v1")
 
@@ -75,7 +90,29 @@ internal abstract class ReaderDao {
 
     @Insert abstract fun finishImport(marker: CompletedImport)
     @Insert abstract fun insertSubscriptions(rows: List<Subscription>)
-    @Upsert abstract fun storeArticles(rows: List<Article>)
+    @Upsert protected abstract fun storeRows(rows: List<Article>)
+    @Upsert protected abstract fun storeBody(row: SearchBody)
+
+    @Transaction
+    open fun storeArticles(rows: List<Article>) {
+        storeRows(rows)
+        rows.forEach { storeBody(SearchBody(it.id, searchableText(it.html))) }
+    }
+
+    // Only upgraded libraries need backfilling. Keep transactions short and HTML out of list cursors.
+    @Query("SELECT id FROM articles WHERE id NOT IN (SELECT articleId FROM search_bodies)")
+    abstract fun unindexedIds(): List<String>
+
+    @Query("""INSERT OR IGNORE INTO search_bodies(articleId, content)
+        SELECT id, :content FROM articles WHERE id = :id""")
+    protected abstract fun fillMissing(id: String, content: String)
+
+    fun indexExisting(id: String) {
+        fillMissing(id, searchableText(body(id)))
+    }
+
+    @Query("SELECT articleId FROM search_bodies WHERE instr(content, :term) > 0")
+    abstract fun bodyMatches(term: String): Flow<List<String>>
     @Insert(onConflict = OnConflictStrategy.IGNORE) abstract fun markRead(rows: List<ReadArticle>)
     @Query("DELETE FROM read_articles WHERE articleId = :id") abstract fun markUnread(id: String)
 
@@ -106,12 +143,12 @@ internal abstract class ReaderDao {
     abstract fun collection(kind: CollectionKind): Flow<List<ArticleState>>
 
     // Keep HTML out of the list cursor, including when a read flag changes.
-    @Query("""SELECT a.id, a.feedId, s.name AS feed, a.published, a.title, a.snippet, '' AS html,
+    @Query("""SELECT a.id, a.feedId, COALESCE(s.name, a.feed) AS feed, a.published, a.title, a.snippet, '' AS html,
         a.url, a.author, a.discussionUrl, a.thumbnailUrl, a.previewUrl, r.articleId IS NOT NULL AS isRead
-        FROM articles a JOIN subscriptions s ON a.feedId = s.id
+        FROM articles a LEFT JOIN subscriptions s ON a.feedId = s.id
         LEFT JOIN read_articles r ON a.id = r.articleId
-        WHERE a.feedId = :feedId ORDER BY a.published DESC, a.rowid ASC""")
-    abstract fun history(feedId: String): Flow<List<ArticleState>>
+        WHERE :feedId IS NULL OR a.feedId = :feedId ORDER BY a.published DESC, a.rowid ASC""")
+    abstract fun history(feedId: String?): Flow<List<ArticleState>>
 
     // Room emits again when the table changes, even for an update to the same ID.
     @Query("SELECT id FROM articles WHERE id = :id")
@@ -316,7 +353,7 @@ internal abstract class ReaderDao {
     }
 }
 
-@Database(entities = [Subscription::class, Article::class, ReadArticle::class, CompletedImport::class, Folder::class, ArticleMark::class], version = 4)
+@Database(entities = [Subscription::class, Article::class, ReadArticle::class, CompletedImport::class, Folder::class, ArticleMark::class, SearchBody::class], version = 5)
 @TypeConverters(PublicationDates::class)
 internal abstract class ReaderDatabase : RoomDatabase() {
     abstract fun reader(): ReaderDao
@@ -326,7 +363,7 @@ internal abstract class ReaderDatabase : RoomDatabase() {
 
         fun get(context: Context): ReaderDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(context.applicationContext, ReaderDatabase::class.java, "reader.db")
-                .addMigrations(folderMigration, opmlMigration, marksMigration)
+                .addMigrations(folderMigration, opmlMigration, marksMigration, searchMigration)
                 .build().also { instance = it }
         }
     }

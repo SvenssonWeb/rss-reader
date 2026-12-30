@@ -30,7 +30,7 @@ class ReaderDatabaseTest {
 
     @Before fun open() {
         db = Room.databaseBuilder(context, ReaderDatabase::class.java, "test.db")
-            .addMigrations(folderMigration, opmlMigration, marksMigration)
+            .addMigrations(folderMigration, opmlMigration, marksMigration, searchMigration)
             .allowMainThreadQueries().build()
     }
 
@@ -93,6 +93,30 @@ class ReaderDatabaseTest {
         assertEquals(source, readerPages(emptyList(), source, story.id))
     }
 
+    @Test fun upgradeFromBuild60KeepsMarksAndIndexesOldContent() = checkUpgrade(4)
+
+    @Test fun searchUsesVisibleTextAndTracksRefreshAndDeletion() = runBlocking {
+        cache("xkcd")
+        val feed = dao.initialize(prefs, repo).single { it.id == "xkcd" }
+        val story = repo.legacyCache(feed).single()
+        val id = story.id
+        dao.refresh(feed.id, listOf(story.copy(html = """<p title="hidden">HÄR &amp; <b>nu</b> 100%_</p>""")))
+        assertEquals(listOf(id), dao.bodyMatches("här & nu 100%_").first())
+        assertTrue(dao.bodyMatches("hidden").first().isEmpty())
+        assertTrue(story.matchesSearch("OLD STORY", emptySet()))
+        assertTrue(story.matchesSearch("här", setOf(id)))
+        val marks = setOf(ArticleMark(id, CollectionKind.Starred))
+        assertEquals(listOf(ArticleFilter.All, ArticleFilter.Read, ArticleFilter.Starred),
+            ArticleFilter.entries.filter { it.matches(id, setOf(id), marks) })
+        assertEquals(listOf(ArticleFilter.All, ArticleFilter.Unread, ArticleFilter.Saved),
+            ArticleFilter.entries.filter { it.matches(id, emptySet(), setOf(ArticleMark(id, CollectionKind.Saved))) })
+        dao.refresh(feed.id, listOf(story.copy(html = "updated")))
+        assertTrue(dao.bodyMatches("här").first().isEmpty())
+        assertEquals(listOf(id), dao.bodyMatches("updated").first())
+        dao.unsubscribe(feed.id)
+        assertTrue(dao.bodyMatches("updated").first().isEmpty())
+    }
+
     private fun checkUpgrade(version: Int) = runBlocking {
         db.close()
         val schema = JSONObject(File("schemas/dev.rssreader.app.ReaderDatabase/$version.json").readText())
@@ -112,6 +136,7 @@ class ReaderDatabaseTest {
             old.execSQL("INSERT INTO articles(id,feedId,feed,title,snippet,html) VALUES ('z:1','z','Site','Title','Intro','Body')")
             old.execSQL("INSERT INTO read_articles VALUES ('z:1')")
             if (version >= 2) old.execSQL("INSERT INTO folders(name, position) VALUES ('Work',0),('Empty',1),('Art',2)")
+            if (version == 4) old.execSQL("INSERT INTO article_marks VALUES ('z:1','Saved'),('z:1','Starred')")
             old.version = version
         }
         open()
@@ -120,6 +145,11 @@ class ReaderDatabaseTest {
         assertEquals(listOf("z", "b", "a"), dao.library().feeds.map { it.id })
         assertTrue(dao.history("z").first().single().isRead)
         assertEquals("Body", dao.body("z:1"))
+        dao.unindexedIds().forEach(dao::indexExisting)
+        assertEquals(listOf("z:1"), dao.bodyMatches("body").first())
+        assertEquals("z:1", dao.history(null).first().single().article.id)
+        if (version == 4) assertEquals(2, dao.marks().first().size)
+        Unit
     }
 
     @Test fun renameMoveAndDeletePreserveIdentityAndLateRefreshUsesNewName() = runBlocking {
