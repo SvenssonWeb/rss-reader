@@ -104,7 +104,13 @@ class ReaderDatabaseTest {
         assertEquals(listOf(id), dao.bodyMatches("här & nu 100%_").first())
         assertTrue(dao.bodyMatches("hidden").first().isEmpty())
         assertTrue(story.matchesSearch("old story", emptySet()))
-        assertTrue(story.copy(title = "İstanbul").matchesSearch("İstanbul".lowercase(), emptySet()))
+        for (term in listOf("İstanbul", "istanbul")) {
+            assertTrue(story.copy(title = "İstanbul").matchesSearch(term.searchKey(), emptySet()))
+            assertTrue(searchableText("<p>İstanbul</p>").contains(term.searchKey()))
+        }
+        val comic = searchableText("""<img src="comic.png" title="Tiny slits" alt="Observatory">""")
+        assertTrue("tiny slits" in comic && "observatory" in comic)
+        assertFalse("comic.png" in comic)
         assertTrue(story.matchesSearch("här", setOf(id)))
         val marks = setOf(ArticleMark(id, CollectionKind.Starred))
         assertEquals(listOf(ArticleFilter.All, ArticleFilter.Read, ArticleFilter.Starred),
