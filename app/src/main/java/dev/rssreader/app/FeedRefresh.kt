@@ -38,6 +38,7 @@ internal data class RefreshOptions(
             val request = JobInfo.Builder(REFRESH_JOB, ComponentName(context, FeedRefreshService::class.java))
                 .setRequiredNetworkType(if (unmetered) JobInfo.NETWORK_TYPE_UNMETERED else JobInfo.NETWORK_TYPE_ANY)
                 .setPeriodic(TimeUnit.MINUTES.toMillis(interval.minutes))
+                .setBackoffCriteria(TimeUnit.MINUTES.toMillis(5), JobInfo.BACKOFF_POLICY_EXPONENTIAL)
                 .setPersisted(true)
                 .build()
             // Opening the reader must not restart the periodic timer.
@@ -50,7 +51,7 @@ internal data class RefreshOptions(
     }
 
     fun save(prefs: SharedPreferences) {
-        prefs.edit().putBoolean("refresh_open", onOpen).putString("refresh_interval", interval.name)
+        prefs.edit().remove("refresh_retry").putBoolean("refresh_open", onOpen).putString("refresh_interval", interval.name)
             .putBoolean("refresh_unmetered", unmetered).apply()
     }
 
@@ -95,6 +96,13 @@ internal suspend fun refreshFeeds(
     }
 }
 
+// Request one delayed retry per failed pass, even if the process restarts between attempts.
+internal fun requestRefreshRetry(prefs: SharedPreferences, failed: Boolean): Boolean {
+    val retry = failed && !prefs.getBoolean("refresh_retry", false)
+    prefs.edit().putBoolean("refresh_retry", retry).apply()
+    return retry
+}
+
 class FeedRefreshService : JobService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var running: Job? = null
@@ -105,19 +113,18 @@ class FeedRefreshService : JobService() {
         if (RefreshOptions.load(prefs).interval == RefreshInterval.OFF) return false
         running?.cancel()
         running = scope.launch {
-            val retry = try {
+            val failed = try {
                 withContext(Dispatchers.IO) {
                     val dao = ReaderDatabase.get(applicationContext).reader()
                     val repository = FeedRepository(File(filesDir, "feeds"))
-                    refreshFeeds(dao) { repository.refresh(it, network) }
+                    refreshFeeds(dao) { repository.refresh(it, network) }.isNotEmpty()
                 }
-                false
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
                 true
             }
-            jobFinished(params, retry)
+            jobFinished(params, requestRefreshRetry(prefs, failed))
         }
         return true
     }
