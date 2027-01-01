@@ -750,7 +750,7 @@ private fun FeedDrawerRow(
                 onLongClick = onLongClick,
                 onLongClickLabel = if (onLongClick != null) "Manage $name" else null,
             )
-            .padding(start = if (nested) 28.dp else 16.dp, end = if (nested) 16.dp else 0.dp),
+            .padding(start = if (nested) 28.dp else 16.dp, end = if (expanded == null) 16.dp else 0.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(name, Modifier.weight(1f), fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
