@@ -243,6 +243,25 @@ private fun ReaderApp(
             refreshing = false
         }
     }
+    var appearance by remember { mutableStateOf(Appearance.load(preferences.all)) }
+    var showAppearance by rememberSaveable { mutableStateOf(false) }
+    var showSettings by rememberSaveable { mutableStateOf(false) }
+    if (showSettings) {
+        SettingsScreen(
+            appearance = appearance,
+            sorting = sorting,
+            swipes = swipes,
+            refresh = options,
+            onAppearance = { showAppearance = true },
+            onSort = { showSorting = true },
+            onSwipes = { showSwipes = true },
+            onRefresh = { showRefresh = true },
+            onPrivacy = { openBrowser(context, "https://svenssonweb.github.io/rss-reader/privacy.html") },
+            onBack = { showSettings = false },
+        ) {
+            OpmlActions(dao, readingSession, onSubscriptionsChanged) { refreshRequest++ }
+        }
+    }
     if (showRefresh) {
         RefreshDialog(options, save = { next ->
             if (next.schedule(app)) {
@@ -300,8 +319,6 @@ private fun ReaderApp(
         if (loadedHistory != null && active == null) selected = null
     }
 
-    var appearance by remember { mutableStateOf(Appearance.load(preferences.all)) }
-    var showAppearance by rememberSaveable { mutableStateOf(false) }
     if (showSwipes) {
         SwipeSettings(swipes, change = {
             swipes = it
@@ -415,7 +432,7 @@ private fun ReaderApp(
                                 fun unreadCount(item: FeedSource) =
                                     unreadByFeed[item.id] ?: 0
 
-                                Row {
+                                FlowRow {
                                     TextButton(onClick = {
                                         addFeedError = null
                                         showAddFeed = true
@@ -423,22 +440,7 @@ private fun ReaderApp(
                                     TextButton(onClick = { creatingFolder = true }, shape = RectangleShape) {
                                         Text("New folder")
                                     }
-                                }
-                                OpmlActions(dao, readingSession, onSubscriptionsChanged) { refreshRequest++ }
-                                Row {
-                                    TextButton(onClick = { showAppearance = true }, shape = RectangleShape) {
-                                        Text("Appearance")
-                                    }
-                                    TextButton(onClick = { showSorting = true }) { Text("Sort") }
-                                }
-                                FlowRow {
-                                    TextButton(onClick = { showSwipes = true }) { Text("Swipe actions") }
-                                    TextButton(onClick = { showRefresh = true }) { Text("Refresh settings") }
-                                }
-                                TextButton(onClick = {
-                                    openBrowser(context, "https://svenssonweb.github.io/rss-reader/privacy.html")
-                                }, shape = RectangleShape) {
-                                    Text("Privacy policy")
+                                    TextButton(onClick = { showSettings = true }) { Text("Settings") }
                                 }
                                 categories.forEach { (category, feeds) ->
                                     val expanded = category in expandedCategories
