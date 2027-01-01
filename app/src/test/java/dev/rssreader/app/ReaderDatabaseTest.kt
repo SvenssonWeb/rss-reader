@@ -306,6 +306,36 @@ class ReaderDatabaseTest {
         assertEquals("farid:new", dao.history("farid").first().single().article.id)
     }
 
+    @Test fun settingsRetainExistingPreferencesAndLibraryAcrossRestart() = runBlocking {
+        cache("xkcd")
+        dao.initialize(prefs, repo)
+        val library = dao.library()
+        val id = dao.history("xkcd").first().single().article.id
+        dao.markRead(listOf(ReadArticle(id)))
+        CollectionKind.entries.forEach { dao.toggleMark(id, it) }
+        prefs.edit().putString("selected_feed", "xkcd").putStringSet("expanded_folders", setOf("Comics"))
+            .putString("reader_font", "SERIF").putString("reader_size", "LARGE")
+            .putString("list_density", "COMPACT").putString("feed_order", "NAME")
+            .putString("article_order", "OLDEST").putString("row_left", "STAR")
+            .putString("row_right", "SAVE").putBoolean("refresh_open", false)
+            .putString("refresh_interval", "HOURLY").putBoolean("refresh_unmetered", true).apply()
+        val original = prefs.all
+        db.close()
+        open()
+        dao.initialize(prefs, repo)
+        assertEquals(Appearance(ReadingSize.LARGE, ReadingFont.SERIF, ListDensity.COMPACT), Appearance.load(prefs.all))
+        assertEquals(Sorting(FeedOrder.NAME, ArticleOrder.OLDEST), Sorting.load(prefs.all))
+        assertEquals(RowSwipes(SwipeAction.STAR, SwipeAction.SAVE), RowSwipes.load(prefs.all))
+        val options = RefreshOptions.load(prefs)
+        assertEquals(RefreshOptions(false, RefreshInterval.HOURLY, true), options)
+        assertTrue(options.description().contains("Unmetered only"))
+        assertEquals("Manual only", options.copy(interval = RefreshInterval.OFF).description())
+        assertEquals(original, prefs.all)
+        assertEquals(library, dao.library())
+        assertTrue(dao.history("xkcd").first().single().isRead)
+        assertEquals(2, dao.marks().first().size)
+    }
+
     private fun checkUpgrade(version: Int) = runBlocking {
         db.close()
         val schema = JSONObject(File("schemas/dev.rssreader.app.ReaderDatabase/$version.json").readText())

@@ -4,7 +4,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -30,7 +30,7 @@ internal fun OpmlActions(
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
-    var confirmExport by remember { mutableStateOf(false) }
+    var confirmExport by rememberSaveable { mutableStateOf(false) }
 
     fun runTask(failure: String, work: suspend () -> Unit) {
         if (busy) return
@@ -69,10 +69,11 @@ internal fun OpmlActions(
             message = "Exported $count feeds."
         }
     }
-    Row {
-        TextButton(enabled = !busy, onClick = { open.launch(arrayOf("*/*")) }) { Text("Import OPML") }
-        TextButton(enabled = !busy, onClick = { confirmExport = true }) { Text("Export OPML") }
+    SettingsItem("Import OPML", "Preview feeds and folders before adding them", !busy) {
+        open.launch(arrayOf("*/*"))
     }
+    HorizontalDivider()
+    SettingsItem("Export OPML", "Save feeds and folders to a file", !busy) { confirmExport = true }
     if (busy) AlertDialog(
         onDismissRequest = {},
         title = { Text("Processing OPML") },
