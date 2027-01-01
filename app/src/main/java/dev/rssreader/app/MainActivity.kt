@@ -44,11 +44,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -227,27 +223,34 @@ private fun ReaderApp(
     }
     var errors by remember { mutableStateOf<Set<String>>(emptySet()) }
     var refreshRequest by remember { mutableIntStateOf(0) }
-    var refreshing by remember { mutableStateOf(true) }
+    var options by remember { mutableStateOf(RefreshOptions.load(preferences)) }
+    var showRefresh by rememberSaveable { mutableStateOf(false) }
+    var refreshing by remember { mutableStateOf(options.onOpen) }
+    LaunchedEffect(Unit) {
+        if (!options.schedule(app)) Toast.makeText(app, "Check background refresh settings", Toast.LENGTH_LONG).show()
+    }
     LaunchedEffect(repository, refreshRequest) {
+        if (refreshRequest == 0 && !options.onOpen) return@LaunchedEffect
         refreshing = true
         errors = emptySet()
-        val downloads = Semaphore(4)
-        subscriptions.map { subscription ->
-            async {
-                try {
-                    downloads.withPermit {
-                        val updated = repository.refresh(subscription)
-                        val prepared = withContext(Dispatchers.Default) { prepareArticles(updated) }
-                        withContext(storage) { dao.refreshPrepared(subscription.id, prepared) }
-                    }
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (_: Exception) {
-                    errors = errors + subscription.id
-                }
-            }
-        }.awaitAll()
-        refreshing = false
+        try {
+            errors = refreshFeeds(dao) { repository.refresh(it) }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            errors = subscriptions.mapTo(mutableSetOf()) { it.id }
+        } finally {
+            refreshing = false
+        }
+    }
+    if (showRefresh) {
+        RefreshDialog(options, save = { next ->
+            if (next.schedule(app)) {
+                next.save(preferences)
+                options = next
+                true
+            } else false
+        }, close = { showRefresh = false })
     }
     val subscriptionsById = subscriptions.associateBy { it.id }
     fun toggle(id: String, kind: CollectionKind) {
@@ -428,7 +431,10 @@ private fun ReaderApp(
                                     }
                                     TextButton(onClick = { showSorting = true }) { Text("Sort") }
                                 }
-                                TextButton(onClick = { showSwipes = true }) { Text("Swipe actions") }
+                                FlowRow {
+                                    TextButton(onClick = { showSwipes = true }) { Text("Swipe actions") }
+                                    TextButton(onClick = { showRefresh = true }) { Text("Refresh settings") }
+                                }
                                 TextButton(onClick = {
                                     openBrowser(context, "https://svenssonweb.github.io/rss-reader/privacy.html")
                                 }, shape = RectangleShape) {

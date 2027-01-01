@@ -1,5 +1,6 @@
 package dev.rssreader.app
 
+import android.net.Network
 import android.util.AtomicFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -85,8 +86,8 @@ internal class FeedRepository(private val directory: File) {
         return parse(feed, parseFeedXml(bytes, feed.url))
     }
 
-    suspend fun refresh(feed: FeedSource): List<Article> = withContext(Dispatchers.IO) {
-        val bytes = download(feed.url).bytes
+    suspend fun refresh(feed: FeedSource, network: Network? = null): List<Article> = withContext(Dispatchers.IO) {
+        val bytes = download(feed.url, network).bytes
         parse(feed, parseFeedXml(bytes, feed.url))
     }
 
@@ -108,8 +109,9 @@ internal class FeedRepository(private val directory: File) {
 
     private data class Download(val bytes: ByteArray, val finalUrl: String)
 
-    private fun download(url: String): Download {
-        val connection = URI(url).toURL().openConnection() as HttpURLConnection
+    private fun download(url: String, network: Network? = null): Download {
+        val target = URI(url).toURL()
+        val connection = (network?.openConnection(target) ?: target.openConnection()) as HttpURLConnection
         return try {
             connection.connectTimeout = 12_000
             connection.readTimeout = 15_000
