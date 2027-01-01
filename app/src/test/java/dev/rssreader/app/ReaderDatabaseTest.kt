@@ -276,6 +276,14 @@ class ReaderDatabaseTest {
         assertNull(scheduler.getPendingJob(REFRESH_JOB))
     }
 
+    @Test fun failedPassGetsOneRetryAndSuccessResetsTheLimit() {
+        assertTrue(requestRefreshRetry(prefs, true))
+        assertFalse(requestRefreshRetry(prefs, true))
+        assertTrue(requestRefreshRetry(prefs, true))
+        assertFalse(requestRefreshRetry(prefs, false))
+        assertTrue(requestRefreshRetry(prefs, true))
+    }
+
     @Test fun partialRefreshRetainsCachedContentAndReadingStateAcrossRestart() = runBlocking {
         cache("xkcd")
         val feeds = dao.initialize(prefs, repo)

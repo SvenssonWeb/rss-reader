@@ -4,6 +4,8 @@ import android.net.Network
 import android.util.AtomicFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
 import org.jsoup.parser.Parser
@@ -109,19 +111,37 @@ internal class FeedRepository(private val directory: File) {
 
     private data class Download(val bytes: ByteArray, val finalUrl: String)
 
-    private fun download(url: String, network: Network? = null): Download {
+    private suspend fun download(url: String, network: Network? = null): Download {
         val target = URI(url).toURL()
         val connection = (network?.openConnection(target) ?: target.openConnection()) as HttpURLConnection
+        return withTimeoutOrNull(45_000L) {
+            suspendCancellableCoroutine<Download> { pending ->
+                // Disconnect off the main thread even when JobScheduler stops the job on it.
+                pending.invokeOnCancellation {
+                    Dispatchers.IO.dispatch(pending.context) { runCatching { connection.disconnect() } }
+                }
+                Dispatchers.IO.dispatch(pending.context) {
+                    if (pending.isActive) {
+                        pending.resumeWith(runCatching { readResponse(connection) { pending.isActive } })
+                    }
+                }
+            }
+        } ?: throw IOException("Download timed out")
+    }
+
+    private fun readResponse(connection: HttpURLConnection, active: () -> Boolean): Download {
         return try {
             connection.connectTimeout = 12_000
             connection.readTimeout = 15_000
             connection.setRequestProperty("User-Agent", "RSSReader/0.1 (Android RSS client)")
             connection.setRequestProperty("Accept", "application/rss+xml, application/atom+xml, application/xml, text/xml, */*")
+            if (!active()) throw IOException("Download stopped")
             if (connection.responseCode !in 200..299) throw IOException("HTTP ${connection.responseCode}")
             connection.inputStream.use { input ->
                 val output = ByteArrayOutputStream()
                 val buffer = ByteArray(8192)
                 while (true) {
+                    if (!active()) throw IOException("Download stopped")
                     val count = input.read(buffer)
                     if (count < 0) break
                     if (output.size() + count > 5 * 1024 * 1024) throw IOException("Feed exceeds 5 MB")
