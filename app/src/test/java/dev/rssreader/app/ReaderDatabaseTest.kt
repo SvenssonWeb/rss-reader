@@ -253,6 +253,51 @@ class ReaderDatabaseTest {
         assertEquals("News", (repo.identify(rss.toByteArray(), url, url, "News") as FeedLookup.Direct).feed.name)
     }
 
+    @Test fun refreshScheduleIsOptInPersistentReplaceableAndCancelable() {
+        val scheduler = context.getSystemService(android.app.job.JobScheduler::class.java)!!
+        assertEquals(RefreshOptions(), RefreshOptions.load(prefs))
+        assertTrue(RefreshOptions().schedule(context))
+        assertNull(scheduler.getPendingJob(REFRESH_JOB))
+        val options = RefreshOptions(false, RefreshInterval.HOURLY, true)
+        options.save(prefs)
+        assertEquals(options, RefreshOptions.load(prefs))
+        assertTrue(options.schedule(context))
+        assertTrue(options.schedule(context))
+        val job = scheduler.getPendingJob(REFRESH_JOB)!!
+        assertTrue(job.isPeriodic && job.isPersisted)
+        assertEquals(3600000L, job.intervalMillis)
+        assertTrue(job.requiredNetwork!!.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED))
+        assertTrue(options.copy(interval = RefreshInterval.QUARTER, unmetered = false).schedule(context))
+        assertEquals(1, scheduler.allPendingJobs.count { it.id == REFRESH_JOB })
+        val changed = scheduler.getPendingJob(REFRESH_JOB)!!
+        assertEquals(900000L, changed.intervalMillis)
+        assertFalse(changed.requiredNetwork!!.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED))
+        assertTrue(RefreshOptions().schedule(context))
+        assertNull(scheduler.getPendingJob(REFRESH_JOB))
+    }
+
+    @Test fun partialRefreshRetainsCachedContentAndReadingStateAcrossRestart() = runBlocking {
+        cache("xkcd")
+        val feeds = dao.initialize(prefs, repo)
+        val library = dao.library()
+        val story = repo.legacyCache(feeds.single { it.id == "xkcd" }).single()
+        dao.markRead(listOf(ReadArticle(story.id)))
+        CollectionKind.entries.forEach { dao.toggleMark(story.id, it) }
+        val errors = refreshFeeds(dao) { feed ->
+            if (feed.id == "xkcd") throw java.io.IOException("offline")
+            listOf(story.copy(id = feed.id + ":new", feedId = feed.id))
+        }
+        assertEquals(setOf("xkcd"), errors)
+        db.close()
+        open()
+        dao.initialize(prefs, repo)
+        assertEquals(library, dao.library())
+        assertEquals(story.html, dao.body(story.id))
+        assertTrue(dao.history("xkcd").first().single().isRead)
+        assertEquals(2, dao.marks().first().size)
+        assertEquals("farid:new", dao.history("farid").first().single().article.id)
+    }
+
     private fun checkUpgrade(version: Int) = runBlocking {
         db.close()
         val schema = JSONObject(File("schemas/dev.rssreader.app.ReaderDatabase/$version.json").readText())
