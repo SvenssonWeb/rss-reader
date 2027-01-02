@@ -93,7 +93,7 @@ internal fun CacheSettings(dao: ReaderDao, preferences: SharedPreferences) {
         AlertDialog(
             onDismissRequest = { preview = null },
             title = { Text("Clear cached articles?") },
-            text = { Text("Remove up to ${candidates.size} read article bodies and their searchable text, regardless of age? Titles, summaries and reading history stay. Feeds may no longer offer older articles.") },
+            text = { Text("Remove cached bodies and searchable text for read articles of any age? Eligible articles: ${candidates.size}. Titles, summaries and reading history stay. Feeds may no longer offer older articles.") },
             confirmButton = {
                 TextButton(onClick = { preview = null; runCleanup(candidates) }) { Text("Clear") }
             },
