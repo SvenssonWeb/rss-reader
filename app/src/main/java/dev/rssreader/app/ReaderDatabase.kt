@@ -122,11 +122,11 @@ internal abstract class ReaderDao {
     }
 
     // Only upgraded libraries need backfilling. Keep transactions short and HTML out of list cursors.
-    @Query("SELECT id FROM articles WHERE id NOT IN (SELECT articleId FROM search_bodies)")
+    @Query("SELECT id FROM articles WHERE html != '' AND id NOT IN (SELECT articleId FROM search_bodies)")
     abstract fun unindexedIds(): List<String>
 
     @Query("""INSERT OR IGNORE INTO search_bodies(articleId, content)
-        SELECT id, :content FROM articles WHERE id = :id""")
+        SELECT id, :content FROM articles WHERE id = :id AND html != ''""")
     protected abstract fun fillMissing(id: String, content: String)
 
     fun indexExisting(id: String) {
@@ -163,6 +163,33 @@ internal abstract class ReaderDao {
         LEFT JOIN read_articles r ON a.id = r.articleId
         WHERE m.kind = :kind ORDER BY a.published DESC, a.rowid ASC""")
     abstract fun collection(kind: CollectionKind): Flow<List<ArticleState>>
+
+    // Never discard the only copy of a linkless story. A null cutoff is manual cleanup.
+    @Query("""SELECT a.id FROM articles a JOIN read_articles r ON r.articleId = a.id
+        WHERE a.url IS NOT NULL AND a.html != ''
+        AND (:before IS NULL OR a.published < :before)
+        AND NOT EXISTS (SELECT 1 FROM article_marks m WHERE m.articleId = a.id)""")
+    protected abstract fun eligibleCacheIds(before: Long?): List<String>
+
+    @Query("UPDATE articles SET html = '' WHERE id IN (:ids)")
+    protected abstract fun clearBodies(ids: List<String>): Int
+
+    @Query("DELETE FROM search_bodies WHERE articleId IN (:ids)")
+    protected abstract fun clearIndex(ids: List<String>)
+
+    fun cachePreview(): Set<String> = eligibleCacheIds(null).filterNotTo(hashSetOf(), OpenArticles::contains)
+
+    @Transaction
+    open fun clearCache(before: Long?, confirmed: Set<String>): Int {
+        // Recheck read state and marks inside the write transaction, even after a preview.
+        val eligible = eligibleCacheIds(before).filter {
+            (before != null || it in confirmed) && !OpenArticles.contains(it)
+        }
+        return eligible.chunked(500).sumOf { ids ->
+            clearIndex(ids)
+            clearBodies(ids)
+        }
+    }
 
     // Keep HTML out of the list cursor, including when a read flag changes.
     @Query("""SELECT a.id, a.feedId, COALESCE(s.name, a.feed) AS feed, a.published, a.title, a.snippet, '' AS html,
@@ -204,7 +231,7 @@ internal abstract class ReaderDao {
     abstract fun subscribed(feedId: String): Boolean
 
     @Query("""SELECT a.id FROM articles a JOIN article_marks m ON m.articleId = a.id
-        WHERE a.feedId = :feedId AND m.kind = 'Saved'""")
+        WHERE a.feedId = :feedId AND m.kind = 'Saved' AND a.html != ''""")
     protected abstract fun savedIds(feedId: String): List<String>
 
     fun refresh(feedId: String, articles: List<Article>) = refreshPrepared(feedId, prepareArticles(articles))
