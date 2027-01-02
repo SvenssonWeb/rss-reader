@@ -117,7 +117,9 @@ class FeedRefreshService : JobService() {
                 withContext(Dispatchers.IO) {
                     val dao = ReaderDatabase.get(applicationContext).reader()
                     val repository = FeedRepository(File(filesDir, "feeds"))
-                    refreshFeeds(dao) { repository.refresh(it, network) }.isNotEmpty()
+                    val errors = refreshFeeds(dao) { repository.refresh(it, network) }
+                    dao.applyRetention(prefs)
+                    errors.isNotEmpty()
                 }
             } catch (error: CancellationException) {
                 throw error

@@ -336,6 +336,70 @@ class ReaderDatabaseTest {
         assertEquals(2, dao.marks().first().size)
     }
 
+    @Test fun ageCleanupProtectsArticleStateAndHistoryAcrossRestart() = runBlocking {
+        cache("xkcd")
+        val feed = dao.initialize(prefs, repo).single { it.id == "xkcd" }
+        val library = dao.library()
+        val story = repo.legacyCache(feed).single()
+        val now = story.published!!.plusSeconds(8 * 86400).toEpochMilli()
+        val others = listOf("star", "saved", "unread", "open").map { story.copy(id = it) } + listOf(
+            story.copy(id = "undated", published = null),
+            story.copy(id = "linkless", url = null),
+            story.copy(id = "boundary", published = story.published.plusSeconds(86400)),
+        )
+        dao.refresh(feed.id, others)
+        dao.markRead((others + story).filterNot { it.id == "unread" }.map { ReadArticle(it.id) })
+        dao.toggleMark("saved", CollectionKind.Saved)
+        dao.toggleMark("star", CollectionKind.Starred)
+        val history = dao.history(feed.id).first()
+        val marks = dao.marks().first().toSet()
+        prefs.edit().putString("reader_font", "SERIF").putString("cache_retention", "invalid").apply()
+        assertEquals(0, dao.applyRetention(prefs, now))
+        Retention.WEEK.save(prefs)
+        val window = Any()
+        OpenArticles.show(window, "open")
+        try {
+            assertEquals(1, dao.applyRetention(prefs, now))
+            assertEquals(0, dao.applyRetention(prefs, now))
+        } finally {
+            OpenArticles.close(window)
+        }
+        db.close()
+        open()
+        dao.initialize(prefs, repo)
+        assertEquals(Retention.WEEK, Retention.load(prefs))
+        assertEquals(ReadingFont.SERIF, Appearance.load(prefs.all).font)
+        assertEquals(library, dao.library())
+        assertEquals(history, dao.history(feed.id).first())
+        assertEquals(marks, dao.marks().first().toSet())
+        assertEquals("", dao.body(story.id))
+        assertFalse(story.id in dao.unindexedIds())
+        assertFalse(story.id in dao.bodyMatches("story").first())
+        for (row in others) assertEquals(row.html, dao.body(row.id))
+    }
+
+    @Test fun manualCleanupRechecksEligibilityAndRestoresNewlySavedBodyOnRefresh() = runBlocking {
+        cache("xkcd")
+        val feed = dao.initialize(prefs, repo).single { it.id == "xkcd" }
+        val story = repo.legacyCache(feed).single()
+        val rows = listOf("later", "saved", "unread", "clear").map { story.copy(id = it, published = null) }
+        dao.refresh(feed.id, rows)
+        dao.markRead(rows.drop(1).map { ReadArticle(it.id) })
+        val preview = dao.cachePreview()
+        assertEquals(setOf("saved", "unread", "clear"), preview)
+        dao.toggleMark("saved", CollectionKind.Saved)
+        dao.markUnread("unread")
+        dao.markRead(listOf(ReadArticle("later")))
+        assertEquals(1, dao.clearCache(null, preview))
+        assertEquals("", dao.body("clear"))
+        for (id in listOf("saved", "later", "unread")) assertEquals(story.html, dao.body(id))
+        dao.toggleMark("clear", CollectionKind.Saved)
+        dao.refresh(feed.id, rows.map { it.copy(html = "updated") })
+        assertEquals("updated", dao.body("clear"))
+        assertEquals(story.html, dao.body("saved"))
+        assertTrue("clear" in dao.bodyMatches("updated").first())
+    }
+
     private fun checkUpgrade(version: Int) = runBlocking {
         db.close()
         val schema = JSONObject(File("schemas/dev.rssreader.app.ReaderDatabase/$version.json").readText())

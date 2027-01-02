@@ -173,6 +173,10 @@ private fun ReaderApp(
     val session = readingSession.ids
     var sessionNumber by rememberSaveable { mutableIntStateOf(0) }
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
+    DisposableEffect(selected) {
+        selected?.let { OpenArticles.show(readingSession, it) }
+        onDispose { OpenArticles.close(readingSession) }
+    }
     val keepUnread = readingSession.kept
     var swipes by remember { mutableStateOf(RowSwipes.load(preferences.all)) }
     var showSwipes by rememberSaveable { mutableStateOf(false) }
@@ -230,17 +234,23 @@ private fun ReaderApp(
         if (!options.schedule(app)) Toast.makeText(app, "Check background refresh settings", Toast.LENGTH_LONG).show()
     }
     LaunchedEffect(repository, refreshRequest) {
-        if (refreshRequest == 0 && !options.onOpen) return@LaunchedEffect
-        refreshing = true
-        errors = emptySet()
+        if (refreshRequest > 0 || options.onOpen) {
+            refreshing = true
+            errors = emptySet()
+            try {
+                errors = refreshFeeds(dao) { repository.refresh(it) }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                errors = subscriptions.mapTo(mutableSetOf()) { it.id }
+            } finally {
+                refreshing = false
+            }
+        }
         try {
-            errors = refreshFeeds(dao) { repository.refresh(it) }
-        } catch (error: CancellationException) {
-            throw error
-        } catch (_: Exception) {
-            errors = subscriptions.mapTo(mutableSetOf()) { it.id }
-        } finally {
-            refreshing = false
+            withContext(storage) { dao.applyRetention(preferences) }
+        } catch (_: android.database.SQLException) {
+            Toast.makeText(app, "Couldn’t clean up the article cache", Toast.LENGTH_LONG).show()
         }
     }
     var appearance by remember { mutableStateOf(Appearance.load(preferences.all)) }
@@ -259,6 +269,8 @@ private fun ReaderApp(
             onPrivacy = { openBrowser(context, "https://svenssonweb.github.io/rss-reader/privacy.html") },
             onBack = { showSettings = false },
         ) {
+            CacheSettings(dao, preferences)
+            HorizontalDivider()
             OpmlActions(dao, readingSession, onSubscriptionsChanged) { refreshRequest++ }
         }
     }
@@ -924,6 +936,9 @@ private fun ArticleBody(article: Article, content: String, appearance: Appearanc
     val html = remember(article, content, appearance.font) {
         val byline = listOfNotNull(article.feed, article.date.ifBlank { null }, article.author)
             .joinToString(" · ")
+        val fallback = if (article.url != null) {
+            "<p>${Entities.escape(article.snippet)}</p><p>No cached text. Tap Original to read on the website.</p>"
+        } else "<p>This feed did not include article text.</p>"
         val discussion = article.discussionUrl?.let { url ->
             val escaped = Entities.escape(url).replace("\"", "&quot;")
             """<p class="byline"><a href="$escaped">Discussion</a></p>"""
@@ -950,7 +965,7 @@ private fun ArticleBody(article: Article, content: String, appearance: Appearanc
         <div class="byline">${Entities.escape(byline)}</div>
         <h1>${Entities.escape(article.title)}</h1>
         $discussion
-        ${markup.html.ifBlank { "<p>This feed did not include article text.</p>" }}
+        ${markup.html.ifBlank { fallback }}
         </body></html>
         """.trimIndent()
     }
