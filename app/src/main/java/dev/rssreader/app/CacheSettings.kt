@@ -22,6 +22,7 @@ internal object OpenArticles {
     fun show(window: Any, id: String) { windows[window] = id }
     fun close(window: Any) { windows.remove(window) }
     fun contains(id: String) = windows.containsValue(id)
+    fun intersects(ids: Set<String>) = windows.values.any { it in ids }
 }
 
 internal enum class Retention(val label: String, val days: Long) {
@@ -78,6 +79,15 @@ internal fun CacheSettings(dao: ReaderDao, preferences: SharedPreferences) {
 
     SettingsItem("Article cache", policy.label) { editing = true }
     if (!editing) return
+    status?.let { message ->
+        AlertDialog(
+            onDismissRequest = { status = null },
+            title = { Text("Article cache") },
+            text = { Text(message) },
+            confirmButton = { TextButton(onClick = { status = null }) { Text("OK") } },
+        )
+        return
+    }
     val candidates = preview
     if (candidates != null) {
         AlertDialog(
@@ -102,12 +112,10 @@ internal fun CacheSettings(dao: ReaderDao, preferences: SharedPreferences) {
                     it.save(preferences)
                     policy = it
                 }
-                HorizontalDivider()
-                TextButton(enabled = !busy, onClick = { runCleanup(null) }) { Text("Clear cache now") }
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                status?.let { Text(it) }
             }
         },
+        dismissButton = { TextButton(enabled = !busy, onClick = { runCleanup(null) }) { Text("Clear cache now") } },
         confirmButton = { TextButton(enabled = !busy, onClick = { editing = false; status = null }) { Text("Done") } },
     )
 }
