@@ -179,16 +179,29 @@ internal abstract class ReaderDao {
 
     fun cachePreview(): Set<String> = eligibleCacheIds(null).filterNotTo(hashSetOf(), OpenArticles::contains)
 
+    private class CleanupInterrupted : RuntimeException()
+
+    fun clearCache(before: Long?, confirmed: Set<String>): Int = try {
+        clearCacheTransaction(before, confirmed)
+    } catch (_: CleanupInterrupted) {
+        // Room rolled back both tables. Leave cleanup for the next pass.
+        0
+    }
+
     @Transaction
-    open fun clearCache(before: Long?, confirmed: Set<String>): Int {
+    protected open fun clearCacheTransaction(before: Long?, confirmed: Set<String>): Int {
         // Recheck read state and marks inside the write transaction, even after a preview.
         val eligible = eligibleCacheIds(before).filter {
             (before != null || it in confirmed) && !OpenArticles.contains(it)
         }
-        return eligible.chunked(500).sumOf { ids ->
+        val cleared = eligible.chunked(500).sumOf { ids ->
             clearIndex(ids)
             clearBodies(ids)
         }
+        // A window can open while earlier batches are being written. Abort before
+        // committing any changes if a reader picked one of these articles.
+        if (eligible.isNotEmpty() && OpenArticles.intersects(eligible.toHashSet())) throw CleanupInterrupted()
+        return cleared
     }
 
     // Keep HTML out of the list cursor, including when a read flag changes.

@@ -400,6 +400,31 @@ class ReaderDatabaseTest {
         assertTrue("clear" in dao.bodyMatches("updated").first())
     }
 
+    @Test fun cleanupRollsBackWhenAnEarlierCandidateOpensDuringThePass() = runBlocking {
+        cache("xkcd")
+        val feed = dao.initialize(prefs, repo).single { it.id == "xkcd" }
+        val story = repo.legacyCache(feed).single()
+        dao.refresh(feed.id, listOf(story.copy(id = "another")))
+        dao.markRead(listOf(ReadArticle(story.id), ReadArticle("another")))
+        val preview = dao.cachePreview()
+        assertEquals(2, preview.size)
+        val window = Any()
+        val openDuringScan = object : Set<String> by preview {
+            var first: String? = null
+            override fun contains(element: String): Boolean {
+                if (first == null) first = element else OpenArticles.show(window, first!!)
+                return element in preview
+            }
+        }
+        try {
+            assertEquals(0, dao.clearCache(null, openDuringScan))
+            for (id in preview) assertEquals(story.html, dao.body(id))
+            assertEquals(preview, dao.bodyMatches("story").first().toSet())
+        } finally {
+            OpenArticles.close(window)
+        }
+    }
+
     private fun checkUpgrade(version: Int) = runBlocking {
         db.close()
         val schema = JSONObject(File("schemas/dev.rssreader.app.ReaderDatabase/$version.json").readText())
